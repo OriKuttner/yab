@@ -10,6 +10,16 @@ export interface Tab {
   isLoading?: boolean;
 }
 
+export interface TlsCheckResult {
+  is_valid: boolean;
+  error_code: string;
+  domain: string;
+  certificate_subject: string;
+  certificate_issuer: string;
+  alt_names: string[];
+  details: string;
+}
+
 @Component({
   selector: "app-root",
   standalone: true,
@@ -28,6 +38,11 @@ export class AppComponent {
   isHoveringTop = signal<boolean>(false);
   isInputFocused = signal<boolean>(false);
   isAiModeActive = signal<boolean>(false);
+
+  // TLS Interstitial state
+  tlsError = signal<TlsCheckResult | null>(null);
+  showAdvancedTls = signal<boolean>(false);
+  pendingUrl = signal<string>("");
 
   // Active Tab computed
   activeTab = computed(() => {
@@ -95,7 +110,7 @@ export class AppComponent {
     }, 50);
   }
 
-  navigateToUrl(rawInput?: string) {
+  async navigateToUrl(rawInput?: string) {
     let target = (rawInput ?? this.urlInputValue()).trim();
     if (!target) return;
 
@@ -107,10 +122,33 @@ export class AppComponent {
       }
     }
 
+    // TLS Pre-flight Check for HTTPS URLs
+    if (target.startsWith("https://")) {
+      try {
+        const { invoke } = await import("@tauri-apps/api/core");
+        const check = await invoke<TlsCheckResult>("check_tls_certificate", { url: target });
+        if (!check.is_valid) {
+          this.tlsError.set(check);
+          this.pendingUrl.set(target);
+          this.showAdvancedTls.set(false);
+          this.urlInputValue.set(target);
+          this.isInputFocused.set(false);
+          return;
+        }
+      } catch (err) {
+        console.warn("TLS pre-check failed or skipped:", err);
+      }
+    }
+
+    this.tlsError.set(null);
+    await this.executeNavigation(target);
+  }
+
+  async executeNavigation(target: string) {
     const currentActive = this.activeTab();
     if (!currentActive) {
       // Create a new tab if none exists
-      this.createTab(target);
+      await this.createTab(target);
     } else {
       // Update existing tab
       this.tabs.update((tabs) =>
@@ -120,6 +158,12 @@ export class AppComponent {
             : tab
         )
       );
+      try {
+        const { invoke } = await import("@tauri-apps/api/core");
+        await invoke("navigate_tab", { tabId: currentActive.id, url: target });
+      } catch (err) {
+        console.error("Failed to navigate tab in Tauri:", err);
+      }
     }
 
     this.urlInputValue.set(target);
@@ -128,7 +172,38 @@ export class AppComponent {
     if (input) input.blur();
   }
 
-  createTab(url: string = "") {
+  toggleAdvancedTls() {
+    this.showAdvancedTls.update((v) => !v);
+  }
+
+  async proceedAnyway() {
+    const err = this.tlsError();
+    const target = this.pendingUrl();
+    if (err && target) {
+      try {
+        const { invoke } = await import("@tauri-apps/api/core");
+        await invoke("allow_insecure_host", { host: err.domain });
+      } catch (e) {
+        console.error("Failed to allow insecure host:", e);
+      }
+      this.tlsError.set(null);
+      this.showAdvancedTls.set(false);
+      await this.executeNavigation(target);
+    }
+  }
+
+  backToSafety() {
+    this.tlsError.set(null);
+    this.showAdvancedTls.set(false);
+    this.pendingUrl.set("");
+    if (this.tabs().length === 0) {
+      this.urlInputValue.set("");
+    } else {
+      this.urlInputValue.set(this.activeTab()?.url || "");
+    }
+  }
+
+  async createTab(url: string = "") {
     const newId = "tab_" + Date.now();
     const newTab: Tab = {
       id: newId,
@@ -141,13 +216,27 @@ export class AppComponent {
     this.activeTabId.set(newId);
     this.urlInputValue.set(url);
 
-    if (!url) {
+    if (url) {
+      try {
+        const { invoke } = await import("@tauri-apps/api/core");
+        await invoke("open_tab", { url });
+      } catch (err) {
+        console.error("Failed to open tab in Tauri:", err);
+      }
+    } else {
       this.focusUrlInput();
     }
   }
 
-  closeTab(tabId: string, event?: MouseEvent) {
+  async closeTab(tabId: string, event?: MouseEvent) {
     if (event) event.stopPropagation();
+
+    try {
+      const { invoke } = await import("@tauri-apps/api/core");
+      await invoke("close_tab", { tabId });
+    } catch (err) {
+      console.error("Failed to close tab in Tauri:", err);
+    }
 
     const remaining = this.tabs().filter((t) => t.id !== tabId);
     this.tabs.set(remaining);
@@ -155,8 +244,7 @@ export class AppComponent {
     if (this.activeTabId() === tabId) {
       if (remaining.length > 0) {
         const lastTab = remaining[remaining.length - 1];
-        this.activeTabId.set(lastTab.id);
-        this.urlInputValue.set(lastTab.url);
+        this.selectTab(lastTab.id);
       } else {
         this.activeTabId.set(null);
         this.urlInputValue.set("");
@@ -164,11 +252,17 @@ export class AppComponent {
     }
   }
 
-  selectTab(tabId: string) {
+  async selectTab(tabId: string) {
     const tab = this.tabs().find((t) => t.id === tabId);
     if (tab) {
       this.activeTabId.set(tabId);
       this.urlInputValue.set(tab.url);
+      try {
+        const { invoke } = await import("@tauri-apps/api/core");
+        await invoke("switch_tab", { tabId });
+      } catch (err) {
+        console.error("Failed to switch tab in Tauri:", err);
+      }
     }
   }
 }

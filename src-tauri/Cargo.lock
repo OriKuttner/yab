@@ -3356,11 +3356,14 @@ dependencies = [
 name = "tauri-app"
 version = "0.1.0"
 dependencies = [
+ "glib",
  "serde",
  "serde_json",
  "tauri",
  "tauri-build",
  "tauri-plugin-opener",
+ "url",
+ "webkit2gtk",
 ]
 
 [[package]]

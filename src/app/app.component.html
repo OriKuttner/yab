@@ -146,10 +146,71 @@
     </div>
   </aside>
 
-  <!-- Main View Area (Webview Layer / Start Screen) -->
+  <!-- Main View Area (Webview Layer / Start Screen / TLS Interstitial) -->
   <main class="webview-container">
-    <!-- Start Screen (when no active tab or empty url) -->
-    <div class="start-screen" *ngIf="!activeTab() || !activeTab()?.url">
+    <!-- TLS Interstitial Screen (like Chrome Warning) -->
+    <div class="tls-screen" *ngIf="tlsError()">
+      <div class="tls-card">
+        <div class="tls-icon">
+          <svg width="48" height="48" viewBox="0 0 24 24" fill="none" stroke="#d93025" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/>
+            <line x1="12" y1="9" x2="12" y2="13"/>
+            <line x1="12" y1="17" x2="12.01" y2="17"/>
+          </svg>
+        </div>
+
+        <h1 class="tls-title">Your connection is not private</h1>
+        <p class="tls-desc">
+          Attackers might be trying to steal your information from
+          <strong class="highlight-domain">{{ tlsError()?.domain }}</strong>
+          (for example, passwords, messages, or credit cards).
+        </p>
+
+        <div class="tls-error-code">
+          {{ tlsError()?.error_code }}
+        </div>
+
+        <!-- Action Buttons -->
+        <div class="tls-actions">
+          <button class="btn-safety" (click)="backToSafety()">Back to safety</button>
+          <button class="btn-advanced" (click)="toggleAdvancedTls()">
+            {{ showAdvancedTls() ? 'Hide Advanced' : 'Advanced' }}
+          </button>
+        </div>
+
+        <!-- Advanced Technical Details -->
+        <div class="tls-advanced-panel" *ngIf="showAdvancedTls()">
+          <div class="advanced-text">
+            This server could not prove that it is <strong>{{ tlsError()?.domain }}</strong>; its security certificate is from
+            <strong class="mismatch-domain">{{ tlsError()?.certificate_subject }}</strong>. This may be caused by a misconfiguration or an attacker intercepting your connection.
+          </div>
+
+          <div class="tls-cert-info">
+            <div class="cert-row">
+              <span class="cert-label">Issued To:</span>
+              <span class="cert-val">{{ tlsError()?.certificate_subject }}</span>
+            </div>
+            <div class="cert-row">
+              <span class="cert-label">Issued By:</span>
+              <span class="cert-val">{{ tlsError()?.certificate_issuer }}</span>
+            </div>
+            <div class="cert-row" *ngIf="tlsError()?.alt_names?.length">
+              <span class="cert-label">Alternative Names:</span>
+              <span class="cert-val">{{ tlsError()?.alt_names?.join(', ') }}</span>
+            </div>
+          </div>
+
+          <div class="unsafe-action">
+            <button class="unsafe-link" (click)="proceedAnyway()">
+              Proceed to {{ tlsError()?.domain }} (unsafe)
+            </button>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <!-- Start Screen (when no active tab or empty url, and no TLS error) -->
+    <div class="start-screen" *ngIf="!tlsError() && (!activeTab() || !activeTab()?.url)">
       <div class="start-content">
         <div class="brand-logo">
           <img src="assets/icon.png" alt="Vector Browser" class="logo-image" />
@@ -175,7 +236,7 @@
     </div>
 
     <!-- Placeholder for actual webview layer when tab is open -->
-    <div class="webview-placeholder" *ngIf="activeTab()?.url">
+    <div class="webview-placeholder" *ngIf="!tlsError() && activeTab()?.url">
       <div class="active-status">
         Connected to: <strong>{{ activeTab()?.url }}</strong>
       </div>
