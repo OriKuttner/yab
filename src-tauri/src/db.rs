@@ -49,6 +49,21 @@ fn init_db() -> Result<Connection, String> {
         );
 
         CREATE INDEX IF NOT EXISTS idx_credentials_origin ON credentials_meta(origin);
+
+        CREATE TABLE IF NOT EXISTS settings (
+            key TEXT PRIMARY KEY,
+            value TEXT NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS session_tabs (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            tab_id TEXT NOT NULL,
+            url TEXT NOT NULL,
+            title TEXT NOT NULL DEFAULT '',
+            favicon TEXT NOT NULL DEFAULT '',
+            is_active INTEGER NOT NULL DEFAULT 0,
+            position INTEGER NOT NULL DEFAULT 0
+        );
         "#,
     )
     .map_err(|e| format!("Failed to initialize database schema: {}", e))?;

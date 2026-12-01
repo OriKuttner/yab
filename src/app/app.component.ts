@@ -1,6 +1,11 @@
 import { ChangeDetectorRef, Component, HostListener, computed, signal } from "@angular/core";
 import { CommonModule } from "@angular/common";
 import { FormsModule } from "@angular/forms";
+import {
+  BrowserSettings,
+  DEFAULT_SETTINGS,
+  SettingsModalComponent,
+} from "./settings/settings-modal.component";
 
 export interface Tab {
   id: string;
@@ -69,7 +74,7 @@ export interface DownloadItem {
 @Component({
   selector: "app-root",
   standalone: true,
-  imports: [CommonModule, FormsModule],
+  imports: [CommonModule, FormsModule, SettingsModalComponent],
   templateUrl: "./app.component.html",
   styleUrl: "./app.component.css",
 })
@@ -79,6 +84,11 @@ export class AppComponent {
   activeTabId = signal<string | null>(null);
   closedTabsStack = signal<ClosedTabEntry[]>([]);
   downloads = signal<DownloadItem[]>([]);
+
+  // Settings & Session state
+  settings = signal<BrowserSettings>({ ...DEFAULT_SETTINGS });
+  isSettingsOpen = signal<boolean>(false);
+  private sessionSaveTimeout: any = null;
 
   // UI state
   urlInputValue = signal<string>("");
@@ -152,6 +162,7 @@ export class AppComponent {
 
   constructor(private cdr: ChangeDetectorRef) {
     this.initTauriListeners();
+    this.initSettingsAndSession();
   }
 
   private async initTauriListeners() {
@@ -342,7 +353,8 @@ export class AppComponent {
     if (
       !this.hasActiveWebpage() ||
       this.isDrawerOpen() ||
-      this.isInputFocused()
+      this.isInputFocused() ||
+      this.isSettingsOpen()
     ) {
       return;
     }
@@ -351,7 +363,8 @@ export class AppComponent {
       if (
         this.hasActiveWebpage() &&
         !this.isDrawerOpen() &&
-        !this.isInputFocused()
+        !this.isInputFocused() &&
+        !this.isSettingsOpen()
       ) {
         if (this.hasFloatingPanel()) {
           // Keep the overlay visible for the floating panel (e.g. Find bar),
@@ -438,6 +451,13 @@ export class AppComponent {
     if (alt && !ctrl && !shift && code === "ArrowRight") {
       event.preventDefault();
       this.goForward();
+      return;
+    }
+
+    // Ctrl+, -> Open Settings
+    if (ctrl && !shift && !alt && code === "Comma") {
+      event.preventDefault();
+      this.openSettings();
       return;
     }
 
@@ -1178,7 +1198,7 @@ export class AppComponent {
       } else if (target.includes(".") && !target.includes(" ")) {
         target = "https://" + target;
       } else {
-        target = `https://duckduckgo.com/?q=${encodeURIComponent(target)}`;
+        target = this.getSearchUrl(target);
       }
     }
 
@@ -1232,6 +1252,7 @@ export class AppComponent {
     }
 
     this.urlInputValue.set(target);
+    this.scheduleSessionSave();
     await this.closeDrawerAndHide();
   }
 
@@ -1439,6 +1460,7 @@ export class AppComponent {
         } catch (e) {}
       }
     }
+    this.scheduleSessionSave();
   }
 
   async selectTab(tabId: string) {
@@ -1462,6 +1484,113 @@ export class AppComponent {
         this.isDrawerOpen.set(false);
         await this.focusUrlInput();
       }
+      this.scheduleSessionSave();
+    }
+  }
+
+  // --- Settings & Session Restore ---
+  private async initSettingsAndSession() {
+    try {
+      const { invoke } = await import("@tauri-apps/api/core");
+      const loaded = await invoke<BrowserSettings>("get_settings");
+      if (loaded) {
+        this.settings.set({ ...DEFAULT_SETTINGS, ...loaded });
+      }
+
+      if (this.settings().restore_session) {
+        const sessionTabs = await invoke<
+          Array<{ tab_id: string; url: string; title: string; favicon: string; is_active: boolean }>
+        >("load_session");
+        if (sessionTabs && sessionTabs.length > 0 && this.tabs().length === 0) {
+          let activeId: string | null = null;
+          for (const st of sessionTabs) {
+            if (!st.url) continue;
+            const createdId = await this.createTab(st.url);
+            if (st.is_active && createdId) {
+              activeId = createdId;
+            }
+          }
+          if (activeId) {
+            await this.selectTab(activeId);
+          }
+        }
+      }
+    } catch (e) {
+      console.warn("Failed to load settings or restore session:", e);
+    }
+  }
+
+  scheduleSessionSave() {
+    if (this.sessionSaveTimeout) {
+      clearTimeout(this.sessionSaveTimeout);
+    }
+    this.sessionSaveTimeout = setTimeout(async () => {
+      this.sessionSaveTimeout = null;
+      const currentTabs = this.tabs();
+      const activeId = this.activeTabId();
+      const payload = currentTabs
+        .filter((t) => !!t.url)
+        .map((t) => ({
+          tab_id: t.id,
+          url: t.url,
+          title: t.title || "",
+          favicon: t.favicon || "",
+          is_active: t.id === activeId,
+        }));
+      try {
+        const { invoke } = await import("@tauri-apps/api/core");
+        await invoke("save_session", { tabs: payload });
+      } catch (_e) {}
+    }, 800);
+  }
+
+  private getSearchUrl(query: string): string {
+    const q = encodeURIComponent(query);
+    const s = this.settings();
+    switch (s.search_engine) {
+      case "google":
+        return `https://www.google.com/search?q=${q}`;
+      case "startpage":
+        return `https://www.startpage.com/do/search?q=${q}`;
+      case "kagi":
+        return `https://kagi.com/search?q=${q}`;
+      case "custom":
+        if (s.custom_search_url && s.custom_search_url.includes("%s")) {
+          return s.custom_search_url.replace("%s", q);
+        }
+        return `https://duckduckgo.com/?q=${q}`;
+      case "duckduckgo":
+      default:
+        return `https://duckduckgo.com/?q=${q}`;
+    }
+  }
+
+  async openSettings() {
+    this.clearAutoHideTimer();
+    this.isMenuOpen.set(false);
+    this.isDrawerOpen.set(false);
+    this.isSettingsOpen.set(true);
+    this.cdr.detectChanges();
+    try {
+      const { invoke } = await import("@tauri-apps/api/core");
+      await invoke("show_overlay", { mode: "full" });
+    } catch (_e) {}
+  }
+
+  async closeSettings() {
+    this.isSettingsOpen.set(false);
+    this.cdr.detectChanges();
+    await this.closeDrawerAndHide();
+  }
+
+  async updateSetting<K extends keyof BrowserSettings>(key: K, value: BrowserSettings[K]) {
+    const updated = { ...this.settings(), [key]: value };
+    this.settings.set(updated);
+    try {
+      const { invoke } = await import("@tauri-apps/api/core");
+      await invoke("save_settings", { settings: updated });
+    } catch (e) {
+      console.error("Failed to save settings:", e);
     }
   }
 }

@@ -1,0 +1,136 @@
+use rusqlite::params;
+use serde::{Deserialize, Serialize};
+
+use crate::db::with_db;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct BrowserSettings {
+    pub ask_download_location: bool,
+    pub default_download_dir: String,
+    pub omnibox_autocomplete: bool,
+    pub search_engine: String,
+    pub custom_search_url: String,
+    pub restore_session: bool,
+    pub auto_hide_delay_ms: u64,
+    pub default_zoom: f64,
+    pub password_manager_enabled: bool,
+}
+
+impl Default for BrowserSettings {
+    fn default() -> Self {
+        Self {
+            ask_download_location: true,
+            default_download_dir: String::new(),
+            omnibox_autocomplete: true,
+            search_engine: "duckduckgo".to_string(),
+            custom_search_url: String::new(),
+            restore_session: false,
+            auto_hide_delay_ms: 5000,
+            default_zoom: 1.0,
+            password_manager_enabled: true,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SessionTab {
+    pub tab_id: String,
+    pub url: String,
+    pub title: String,
+    pub favicon: String,
+    pub is_active: bool,
+}
+
+#[tauri::command]
+pub fn get_settings() -> Result<BrowserSettings, String> {
+    with_db(|conn| {
+        let mut stmt = conn
+            .prepare("SELECT value FROM settings WHERE key = 'browser_settings'")
+            .map_err(|e| e.to_string())?;
+
+        let mut rows = stmt.query([]).map_err(|e| e.to_string())?;
+        if let Some(row) = rows.next().map_err(|e| e.to_string())? {
+            let json: String = row.get(0).map_err(|e| e.to_string())?;
+            let parsed: BrowserSettings =
+                serde_json::from_str(&json).unwrap_or_else(|_| BrowserSettings::default());
+            Ok(parsed)
+        } else {
+            Ok(BrowserSettings::default())
+        }
+    })
+}
+
+#[tauri::command]
+pub fn save_settings(settings: BrowserSettings) -> Result<(), String> {
+    let json = serde_json::to_string(&settings).map_err(|e| e.to_string())?;
+    with_db(|conn| {
+        conn.execute(
+            "INSERT INTO settings (key, value) VALUES ('browser_settings', ?1)
+             ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            params![json],
+        )
+        .map_err(|e| e.to_string())?;
+        Ok(())
+    })
+}
+
+#[tauri::command]
+pub fn save_session(tabs: Vec<SessionTab>) -> Result<(), String> {
+    with_db(|conn| {
+        conn.execute("DELETE FROM session_tabs", [])
+            .map_err(|e| e.to_string())?;
+
+        let mut stmt = conn
+            .prepare(
+                "INSERT INTO session_tabs (tab_id, url, title, favicon, is_active, position)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            )
+            .map_err(|e| e.to_string())?;
+
+        for (idx, tab) in tabs.iter().enumerate() {
+            stmt.execute(params![
+                tab.tab_id,
+                tab.url,
+                tab.title,
+                tab.favicon,
+                if tab.is_active { 1 } else { 0 },
+                idx as i64
+            ])
+            .map_err(|e| e.to_string())?;
+        }
+        Ok(())
+    })
+}
+
+#[tauri::command]
+pub fn load_session() -> Result<Vec<SessionTab>, String> {
+    with_db(|conn| {
+        let mut stmt = conn
+            .prepare(
+                "SELECT tab_id, url, title, favicon, is_active
+                 FROM session_tabs
+                 ORDER BY position ASC",
+            )
+            .map_err(|e| e.to_string())?;
+
+        let rows = stmt
+            .query_map([], |row| {
+                let is_active_int: i64 = row.get(4)?;
+                Ok(SessionTab {
+                    tab_id: row.get(0)?,
+                    url: row.get(1)?,
+                    title: row.get(2)?,
+                    favicon: row.get(3)?,
+                    is_active: is_active_int != 0,
+                })
+            })
+            .map_err(|e| e.to_string())?;
+
+        let mut result = Vec::new();
+        for row in rows {
+            result.push(row.map_err(|e| e.to_string())?);
+        }
+        Ok(result)
+    })
+}

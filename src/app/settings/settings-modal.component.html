@@ -1,0 +1,104 @@
+<div class="settings-backdrop">
+  <div class="settings-modal">
+    <div class="settings-header">
+      <h2>Settings</h2>
+      <button class="icon-btn" (click)="close.emit()" title="Close Settings">✕</button>
+    </div>
+
+    <div class="settings-body">
+      <section class="settings-section">
+        <h3>Startup &amp; Session</h3>
+        <label class="settings-row">
+          <span>Restore previous session on startup</span>
+          <input
+            type="checkbox"
+            [checked]="settings.restore_session"
+            (change)="onUpdate('restore_session', $any($event.target).checked)"
+          />
+        </label>
+      </section>
+
+      <section class="settings-section">
+        <h3>Search &amp; Omnibox</h3>
+        <label class="settings-row">
+          <span>Default search engine</span>
+          <select
+            [value]="settings.search_engine"
+            (change)="onUpdate('search_engine', $any($event.target).value)"
+          >
+            <option value="duckduckgo">DuckDuckGo</option>
+            <option value="google">Google</option>
+            <option value="startpage">Startpage</option>
+            <option value="kagi">Kagi</option>
+            <option value="custom">Custom</option>
+          </select>
+        </label>
+
+        @if (settings.search_engine === 'custom') {
+          <label class="settings-row">
+            <span>Custom search URL (use %s for query)</span>
+            <input
+              type="text"
+              class="settings-input"
+              [value]="settings.custom_search_url"
+              (change)="onUpdate('custom_search_url', $any($event.target).value)"
+            />
+          </label>
+        }
+
+        <label class="settings-row">
+          <span>DuckDuckGo search autocomplete</span>
+          <input
+            type="checkbox"
+            [checked]="settings.omnibox_autocomplete"
+            (change)="onUpdate('omnibox_autocomplete', $any($event.target).checked)"
+          />
+        </label>
+      </section>
+
+      <section class="settings-section">
+        <h3>Downloads</h3>
+        <label class="settings-row">
+          <span>Always ask where to save each file</span>
+          <input
+            type="checkbox"
+            [checked]="settings.ask_download_location"
+            (change)="onUpdate('ask_download_location', $any($event.target).checked)"
+          />
+        </label>
+      </section>
+
+      <section class="settings-section">
+        <h3>Zero-Chrome &amp; Display</h3>
+        <label class="settings-row">
+          <span>Address bar auto-hide delay (ms)</span>
+          <input
+            type="number"
+            class="settings-input settings-input-sm"
+            min="1000"
+            max="30000"
+            step="500"
+            [value]="settings.auto_hide_delay_ms"
+            (change)="onUpdate('auto_hide_delay_ms', +$any($event.target).value)"
+          />
+        </label>
+      </section>
+
+      <section class="settings-section">
+        <h3>Passwords &amp; Privacy</h3>
+        <label class="settings-row">
+          <span>Enable Password Manager &amp; autofill</span>
+          <input
+            type="checkbox"
+            [checked]="settings.password_manager_enabled"
+            (change)="onUpdate('password_manager_enabled', $any($event.target).checked)"
+          />
+        </label>
+        <div class="settings-row">
+          <span>Clear browsing data (cookies, cache, history)</span>
+          <button class="settings-btn-danger" (click)="clearBrowsingData.emit()">Clear Data</button>
+        </div>
+      </section>
+    </div>
+  </div>
+</div>

@@ -3,6 +3,7 @@ use tauri::{Emitter, Manager};
 pub mod credentials;
 pub mod db;
 pub mod history;
+pub mod settings;
 pub mod tabs;
 
 // Learn more about Tauri commands at https://tauri.app/develop/calling-rust/
@@ -184,7 +185,11 @@ pub fn run() {
             credentials::save_credential,
             credentials::get_credentials_for_origin,
             credentials::delete_credential,
-            credentials::get_credentials_backend_status
+            credentials::get_credentials_backend_status,
+            settings::get_settings,
+            settings::save_settings,
+            settings::save_session,
+            settings::load_session
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

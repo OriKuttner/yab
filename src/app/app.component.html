@@ -227,6 +227,11 @@
             <span class="menu-item-shortcut">F11</span>
           </button>
 
+          <button class="menu-item" (click)="openSettings()">
+            <span class="menu-item-label">Settings</span>
+            <span class="menu-item-shortcut">Ctrl+,</span>
+          </button>
+
           <div class="menu-zoom-row">
             <span class="menu-item-label">Zoom</span>
             <div class="menu-zoom-controls">
@@ -623,6 +628,15 @@
           </div>
         </div>
       </div>
+    }
+
+    @if (isSettingsOpen()) {
+      <app-settings-modal
+        [settings]="settings()"
+        (close)="closeSettings()"
+        (settingChange)="updateSetting($event.key, $event.value)"
+        (clearBrowsingData)="clearBrowsingData()"
+      />
     }
 
     <!-- Active tab webview renders directly inside the main window beneath this transparent overlay -->
