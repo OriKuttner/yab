@@ -57,6 +57,15 @@ export interface ClosedTabEntry {
   title: string;
 }
 
+export interface DownloadItem {
+  id: string;
+  filename: string;
+  path: string;
+  progress: number;
+  status: "downloading" | "completed" | "failed";
+  error?: string;
+}
+
 @Component({
   selector: "app-root",
   standalone: true,
@@ -69,6 +78,7 @@ export class AppComponent {
   tabs = signal<Tab[]>([]);
   activeTabId = signal<string | null>(null);
   closedTabsStack = signal<ClosedTabEntry[]>([]);
+  downloads = signal<DownloadItem[]>([]);
 
   // UI state
   urlInputValue = signal<string>("");
@@ -194,6 +204,39 @@ export class AppComponent {
         }
 
         await this.createTab(url);
+      });
+      listen<{ id: string; filename: string; path: string }>("download-started", async (event) => {
+        const { id, filename, path } = event.payload || {};
+        if (!id) return;
+        this.downloads.update((list) => [
+          { id, filename, path, progress: 0, status: "downloading" },
+          ...list.slice(0, 4),
+        ]);
+        try {
+          const { invoke } = await import("@tauri-apps/api/core");
+          await invoke("show_overlay", { mode: "bar" });
+        } catch {}
+      });
+      listen<{ id: string; progress: number }>("download-progress", (event) => {
+        const { id, progress } = event.payload || {};
+        if (!id) return;
+        this.downloads.update((list) =>
+          list.map((d) => (d.id === id ? { ...d, progress: Math.round((progress || 0) * 100) } : d))
+        );
+      });
+      listen<{ id: string; path: string }>("download-finished", (event) => {
+        const { id, path } = event.payload || {};
+        if (!id) return;
+        this.downloads.update((list) =>
+          list.map((d) => (d.id === id ? { ...d, progress: 100, status: "completed", path: path || d.path } : d))
+        );
+      });
+      listen<{ id: string; error: string }>("download-failed", (event) => {
+        const { id, error } = event.payload || {};
+        if (!id) return;
+        this.downloads.update((list) =>
+          list.map((d) => (d.id === id ? { ...d, status: "failed", error } : d))
+        );
       });
       listen<{ tabId: string; title: string }>("tab-title-changed", (event) => {
         const { tabId, title } = event.payload || {};
@@ -1262,6 +1305,28 @@ export class AppComponent {
       await this.focusUrlInput();
     }
     return finalId;
+  }
+
+  async openDownloadedFile(path: string) {
+    try {
+      const { invoke } = await import("@tauri-apps/api/core");
+      await invoke("open_downloaded_file", { path });
+    } catch (err) {
+      console.error("Failed to open downloaded file:", err);
+    }
+  }
+
+  async showDownloadInFolder(path: string) {
+    try {
+      const { invoke } = await import("@tauri-apps/api/core");
+      await invoke("show_in_folder", { path });
+    } catch (err) {
+      console.error("Failed to show download in folder:", err);
+    }
+  }
+
+  dismissDownload(id: string) {
+    this.downloads.update((list) => list.filter((d) => d.id !== id));
   }
 
   async reloadCurrentTab(bypassCache: boolean = false) {

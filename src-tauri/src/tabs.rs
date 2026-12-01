@@ -2068,6 +2068,7 @@ pub fn open_tab(app: AppHandle, url: String, tab_id: Option<String>) -> Result<S
                 // Ignore benign cancellations caused by redirects, downloads, or rapid navigation
                 if err_lower.contains("cancelled")
                     || err_lower.contains("interrupted by policy change")
+                    || err_lower.contains("frame load interrupted")
                     || err_lower.contains("plugin will handle load")
                 {
                     return false;
@@ -2138,9 +2139,166 @@ pub fn open_tab(app: AppHandle, url: String, tab_id: Option<String>) -> Result<S
             });
 
             // Never block popups / window.open() by default
-            use webkit2gtk::SettingsExt;
+            use webkit2gtk::{DownloadExt, SettingsExt};
             if let Some(settings) = WebViewExt::settings(&wv) {
                 settings.set_javascript_can_open_windows_automatically(true);
+            }
+
+            // Handle all WebKitGTK downloads (including <a download>, Content-Disposition, and Save Image As)
+            static DOWNLOAD_HOOKED: std::sync::Once = std::sync::Once::new();
+            let app_for_dl = app_handle.clone();
+            if let Some(ctx) = WebViewExt::context(&wv) {
+                DOWNLOAD_HOOKED.call_once(|| {
+                    ctx.connect_download_started(move |_ctx, download| {
+                        use gtk::prelude::*;
+                        use webkit2gtk::URIRequestExt;
+
+                        #[derive(serde::Serialize, Clone)]
+                        #[serde(rename_all = "camelCase")]
+                        struct DownloadStartedPayload {
+                            id: String,
+                            filename: String,
+                            path: String,
+                        }
+
+                        #[derive(serde::Serialize, Clone)]
+                        #[serde(rename_all = "camelCase")]
+                        struct DownloadProgressPayload {
+                            id: String,
+                            progress: f64,
+                        }
+
+                        #[derive(serde::Serialize, Clone)]
+                        #[serde(rename_all = "camelCase")]
+                        struct DownloadFinishedPayload {
+                            id: String,
+                            path: String,
+                        }
+
+                        #[derive(serde::Serialize, Clone)]
+                        #[serde(rename_all = "camelCase")]
+                        struct DownloadFailedPayload {
+                            id: String,
+                            error: String,
+                        }
+
+                        let suggested = download
+                            .request()
+                            .and_then(|r| r.uri())
+                            .and_then(|u| {
+                                let s = u.to_string();
+                                s.split('?').next().and_then(|p| p.rsplit('/').next()).map(|f| f.to_string())
+                            })
+                            .filter(|s| !s.is_empty())
+                            .unwrap_or_else(|| "download".to_string());
+
+                        let dialog = gtk::FileChooserDialog::with_buttons(
+                            Some("Save File"),
+                            gtk::Window::NONE,
+                            gtk::FileChooserAction::Save,
+                            &[
+                                ("Cancel", gtk::ResponseType::Cancel),
+                                ("Save", gtk::ResponseType::Accept),
+                            ],
+                        );
+                        dialog.set_current_name(&suggested);
+                        dialog.set_do_overwrite_confirmation(true);
+                        let resp = dialog.run();
+                        let chosen = if resp == gtk::ResponseType::Accept {
+                            dialog.filename()
+                        } else {
+                            None
+                        };
+                        unsafe {
+                            dialog.destroy();
+                        }
+                        if let Some(path) = chosen {
+                            let path_str = path.to_string_lossy().to_string();
+                            let filename = path
+                                .file_name()
+                                .and_then(|n| n.to_str())
+                                .unwrap_or(&suggested)
+                                .to_string();
+                            let dl_id = format!(
+                                "dl-{}",
+                                std::time::SystemTime::now()
+                                    .duration_since(std::time::UNIX_EPOCH)
+                                    .map(|d| d.as_millis())
+                                    .unwrap_or(0)
+                            );
+                            let dest_uri = format!("file://{}", path_str);
+                            download.set_allow_overwrite(true);
+                            download.set_destination(&dest_uri);
+
+                            if let Some(overlay) = app_for_dl.get_webview_window("overlay") {
+                                let _ = overlay.emit(
+                                    "download-started",
+                                    DownloadStartedPayload {
+                                        id: dl_id.clone(),
+                                        filename,
+                                        path: path_str.clone(),
+                                    },
+                                );
+                            }
+
+                            let app_prog = app_for_dl.clone();
+                            let id_prog = dl_id.clone();
+                            download.connect_estimated_progress_notify(move |dl| {
+                                if let Some(overlay) = app_prog.get_webview_window("overlay") {
+                                    let _ = overlay.emit(
+                                        "download-progress",
+                                        DownloadProgressPayload {
+                                            id: id_prog.clone(),
+                                            progress: dl.estimated_progress(),
+                                        },
+                                    );
+                                }
+                            });
+
+                            let app_fin = app_for_dl.clone();
+                            let id_fin = dl_id.clone();
+                            let path_fin = path_str.clone();
+                            download.connect_finished(move |dl| {
+                                eprintln!("[YAB] download finished: actual={:?}, chosen={}", dl.destination(), path_fin);
+                                if let Some(actual_uri) = dl.destination() {
+                                    let actual_str = actual_uri.to_string();
+                                    let actual_path = actual_str.strip_prefix("file://").unwrap_or(&actual_str);
+                                    if actual_path != path_fin && std::path::Path::new(actual_path).exists() {
+                                        if std::fs::rename(actual_path, &path_fin).is_err() {
+                                            let _ = std::fs::copy(actual_path, &path_fin);
+                                            let _ = std::fs::remove_file(actual_path);
+                                        }
+                                    }
+                                }
+                                if let Some(overlay) = app_fin.get_webview_window("overlay") {
+                                    let _ = overlay.emit(
+                                        "download-finished",
+                                        DownloadFinishedPayload {
+                                            id: id_fin.clone(),
+                                            path: path_fin.clone(),
+                                        },
+                                    );
+                                }
+                            });
+
+                            let app_fail = app_for_dl.clone();
+                            let id_fail = dl_id;
+                            download.connect_failed(move |_dl, err| {
+                                if let Some(overlay) = app_fail.get_webview_window("overlay") {
+                                    let _ = overlay.emit(
+                                        "download-failed",
+                                        DownloadFailedPayload {
+                                            id: id_fail.clone(),
+                                            error: err.message().to_string(),
+                                        },
+                                    );
+                                }
+                            });
+                        } else {
+                            download.set_destination("file:///dev/null");
+                        }
+                    });
+                });
             }
 
             // Intercept target="_blank" / new window actions via decide_policy
@@ -2540,5 +2698,27 @@ pub fn autofill_credential(app: AppHandle, tab_id: String, username: String) -> 
     let fill_script = build_autofill_script(&cred.username, &cred.password, false, true)?;
     wv.eval(&fill_script).map_err(|e| e.to_string())?;
     hide_overlay_window(&app);
+    Ok(())
+}
+
+#[tauri::command]
+pub fn open_downloaded_file(path: String) -> Result<(), String> {
+    std::process::Command::new("xdg-open")
+        .arg(&path)
+        .spawn()
+        .map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+#[tauri::command]
+pub fn show_in_folder(path: String) -> Result<(), String> {
+    let target = std::path::Path::new(&path)
+        .parent()
+        .map(|p| p.to_string_lossy().to_string())
+        .unwrap_or(path);
+    std::process::Command::new("xdg-open")
+        .arg(&target)
+        .spawn()
+        .map_err(|e| e.to_string())?;
     Ok(())
 }

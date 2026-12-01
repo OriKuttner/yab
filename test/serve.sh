@@ -11,13 +11,17 @@ const fs = require('fs');
 const path = require('path');
 const root = process.argv[1];
 const port = Number(process.argv[2]);
-const mime = { '.html': 'text/html; charset=utf-8', '.js': 'application/javascript', '.css': 'text/css' };
+const mime = { '.html': 'text/html; charset=utf-8', '.txt': 'text/plain; charset=utf-8', '.svg': 'image/svg+xml', '.js': 'application/javascript', '.css': 'text/css' };
 http.createServer((req, res) => {
-  const urlPath = (req.url || '/').split('?')[0];
+  const [urlPath, query] = (req.url || '/').split('?');
   const filePath = path.join(root, urlPath === '/' ? 'index.html' : urlPath);
   fs.readFile(filePath, (err, data) => {
     if (err) { res.writeHead(404); res.end('Not found'); return; }
-    res.writeHead(200, { 'Content-Type': mime[path.extname(filePath)] || 'application/octet-stream' });
+    const headers = { 'Content-Type': mime[path.extname(filePath)] || 'application/octet-stream' };
+    if (query && query.includes('download=1')) {
+      headers['Content-Disposition'] = 'attachment; filename=\"' + path.basename(filePath) + '\"';
+    }
+    res.writeHead(200, headers);
     res.end(data);
   });
 }).listen(port, '127.0.0.1');

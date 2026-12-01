@@ -158,6 +158,8 @@ pub fn run() {
             greet,
             tabs::get_user_agent,
             tabs::open_tab,
+            tabs::open_downloaded_file,
+            tabs::show_in_folder,
             tabs::close_tab,
             tabs::switch_tab,
             tabs::navigate_tab,
