@@ -141,6 +141,7 @@ body, html {
 
 /* Address Input Bar (Full Width Flexible Area) */
 .address-input-wrapper {
+  position: relative;
   flex: 1;
   display: flex;
   align-items: center;
@@ -690,4 +691,330 @@ body, html {
 .unsafe-link:hover {
   color: #b91c1c;
 }
+
+/* ==========================================================================
+   Omnibox Autocomplete Dropdown
+   ========================================================================== */
+.omnibox-dropdown {
+  position: absolute;
+  top: calc(100% + 6px);
+  left: 0;
+  right: 0;
+  background-color: #ffffff;
+  border: 1px solid #e2e8f0;
+  border-radius: 10px;
+  box-shadow: 0 12px 32px rgba(15, 23, 42, 0.14), 0 2px 6px rgba(15, 23, 42, 0.06);
+  padding: 6px;
+  z-index: 1000010;
+  max-height: 360px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.suggestion-item {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  padding: 8px 10px;
+  border-radius: 7px;
+  cursor: pointer;
+  transition: background-color 0.1s ease;
+}
+
+.suggestion-item:hover,
+.suggestion-item.selected {
+  background-color: #f1f5f9;
+}
+
+.suggestion-item.selected {
+  background-color: #e0f2fe;
+}
+
+.suggestion-icon {
+  width: 24px;
+  height: 24px;
+  border-radius: 6px;
+  background-color: #f8fafc;
+  border: 1px solid #e2e8f0;
+  color: #64748b;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.suggestion-item.selected .suggestion-icon {
+  background-color: #ffffff;
+  border-color: #bae6fd;
+  color: #0284c7;
+}
+
+.suggestion-favicon {
+  width: 15px;
+  height: 15px;
+  object-fit: contain;
+  border-radius: 2px;
+}
+
+.suggestion-text {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.suggestion-title {
+  font-size: 13px;
+  font-weight: 500;
+  color: #0f172a;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.suggestion-meta {
+  font-size: 11.5px;
+  color: #64748b;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.suggestion-badge {
+  font-size: 11px;
+  font-weight: 500;
+  padding: 2px 8px;
+  border-radius: 999px;
+  flex-shrink: 0;
+}
+
+.tab-badge-pill {
+  background-color: #e0f2fe;
+  color: #0369a1;
+}
+
+.history-badge-pill {
+  background-color: #f1f5f9;
+  color: #475569;
+}
+
+.search-badge-pill {
+  background-color: #fef3c7;
+  color: #b45309;
+}
+
+/* ==========================================================================
+   Floating Password Manager Cards (Save & Autofill)
+   ========================================================================== */
+.password-card {
+  position: absolute;
+  top: 12px;
+  right: 16px;
+  width: 320px;
+  background-color: #ffffff;
+  border: 1px solid #e2e8f0;
+  border-radius: 12px;
+  box-shadow: 0 12px 30px rgba(15, 23, 42, 0.14), 0 2px 6px rgba(15, 23, 42, 0.06);
+  padding: 14px 16px;
+  z-index: 1000005;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  pointer-events: auto;
+  transition: top 0.2s cubic-bezier(0.16, 1, 0.3, 1);
+}
+
+.password-card.below-bar {
+  top: 52px;
+}
+
+.password-card-header {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.password-icon {
+  width: 32px;
+  height: 32px;
+  border-radius: 8px;
+  background-color: #eff6ff;
+  color: #0284c7;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+}
+
+.password-heading {
+  flex: 1;
+  min-width: 0;
+}
+
+.password-title {
+  font-size: 13.5px;
+  font-weight: 600;
+  color: #0f172a;
+}
+
+.password-host {
+  font-size: 11.5px;
+  color: #64748b;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.password-close-btn {
+  background: transparent;
+  border: none;
+  color: #94a3b8;
+  cursor: pointer;
+  padding: 4px;
+  border-radius: 6px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  transition: background-color 0.12s ease, color 0.12s ease;
+}
+
+.password-close-btn:hover {
+  background-color: #f1f5f9;
+  color: #0f172a;
+}
+
+.password-details {
+  background-color: #f8fafc;
+  border: 1px solid #e2e8f0;
+  border-radius: 8px;
+  padding: 8px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.password-field-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  font-size: 12px;
+}
+
+.password-field-label {
+  color: #64748b;
+  font-weight: 500;
+}
+
+.password-field-value {
+  color: #0f172a;
+  font-weight: 500;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  max-width: 190px;
+}
+
+.password-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+.pw-btn-secondary {
+  background-color: #ffffff;
+  color: #475569;
+  border: 1px solid #cbd5e1;
+  border-radius: 7px;
+  padding: 6px 12px;
+  font-size: 12.5px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background-color 0.12s ease;
+}
+
+.pw-btn-secondary:hover {
+  background-color: #f1f5f9;
+  color: #0f172a;
+}
+
+.pw-btn-primary {
+  background-color: #0284c7;
+  color: #ffffff;
+  border: 1px solid #0284c7;
+  border-radius: 7px;
+  padding: 6px 14px;
+  font-size: 12.5px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background-color 0.12s ease;
+}
+
+.pw-btn-primary:hover:not(:disabled) {
+  background-color: #0369a1;
+  border-color: #0369a1;
+}
+
+.pw-btn-primary:disabled {
+  opacity: 0.65;
+  cursor: default;
+}
+
+.autofill-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.autofill-account-btn {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  width: 100%;
+  text-align: left;
+  background-color: #f8fafc;
+  border: 1px solid #e2e8f0;
+  border-radius: 8px;
+  padding: 8px 10px;
+  cursor: pointer;
+  transition: background-color 0.12s ease, border-color 0.12s ease;
+}
+
+.autofill-account-btn:hover {
+  background-color: #eff6ff;
+  border-color: #7dd3fc;
+}
+
+.autofill-account-info {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+}
+
+.autofill-username {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: #0f172a;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.autofill-backend {
+  font-size: 11px;
+  color: #64748b;
+}
+
+.autofill-action-label {
+  font-size: 12px;
+  font-weight: 600;
+  color: #0284c7;
+  flex-shrink: 0;
+}
+
 

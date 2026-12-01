@@ -12,6 +12,8 @@ static LAST_HIDE_TIME: Mutex<Option<Instant>> = Mutex::new(None);
 static ACTIVE_TAB_ID: Mutex<Option<String>> = Mutex::new(None);
 #[cfg(target_os = "linux")]
 static FAVICON_DB_INIT: AtomicBool = AtomicBool::new(false);
+#[cfg(target_os = "linux")]
+static COOKIE_STORAGE_INIT: AtomicBool = AtomicBool::new(false);
 
 pub const OVERLAY_MODE_HIDDEN: u8 = 0;
 pub const OVERLAY_MODE_URL_BAR: u8 = 1;
@@ -19,7 +21,28 @@ pub const OVERLAY_MODE_FULL: u8 = 2;
 
 pub static OVERLAY_MODE: AtomicU8 = AtomicU8::new(OVERLAY_MODE_FULL);
 
-const URL_BAR_OVERLAY_HEIGHT: f64 = 52.0;
+const DEFAULT_URL_BAR_OVERLAY_HEIGHT: usize = 52;
+static OVERLAY_URL_BAR_HEIGHT: AtomicUsize = AtomicUsize::new(DEFAULT_URL_BAR_OVERLAY_HEIGHT);
+
+#[cfg(target_os = "linux")]
+pub fn configure_persistent_cookies(mgr: &webkit2gtk::WebsiteDataManager) {
+    use webkit2gtk::CookieManagerExt;
+
+    if let Some(cookie_mgr) = mgr.cookie_manager() {
+        if let Ok(home) = std::env::var("HOME") {
+            let data_dir = std::path::PathBuf::from(home).join(".local/share/com.ori.tauri-app");
+            let _ = std::fs::create_dir_all(&data_dir);
+            let cookie_db = data_dir.join("cookies.sqlite");
+            if let Some(path_str) = cookie_db.to_str() {
+                cookie_mgr.set_persistent_storage(
+                    path_str,
+                    webkit2gtk::CookiePersistentStorage::Sqlite,
+                );
+            }
+        }
+        cookie_mgr.set_accept_policy(webkit2gtk::CookieAcceptPolicy::Always);
+    }
+}
 
 fn set_active_tab_id(id: Option<String>) {
     if let Ok(mut guard) = ACTIVE_TAB_ID.lock() {
@@ -79,7 +102,16 @@ fn extract_favicon_from_webview(
 }
 
 #[cfg(target_os = "linux")]
-fn apply_favicon(app: &AppHandle, tab_id: &str, pixbuf: gdk::gdk_pixbuf::Pixbuf, data_url: String) {
+fn apply_favicon(
+    app: &AppHandle,
+    tab_id: &str,
+    page_uri: Option<&str>,
+    pixbuf: gdk::gdk_pixbuf::Pixbuf,
+    data_url: String,
+) {
+    if let Some(uri) = page_uri {
+        crate::history::update_history_favicon(uri, &data_url);
+    }
     if is_active_tab(tab_id) {
         update_main_window_icon(app, Some(&pixbuf));
     }
@@ -98,22 +130,24 @@ fn apply_favicon(app: &AppHandle, tab_id: &str, pixbuf: gdk::gdk_pixbuf::Pixbuf,
 fn sync_webview_favicon(app: &AppHandle, tab_id: &str, webview: &webkit2gtk::WebView) {
     use webkit2gtk::{FaviconDatabaseExt, WebContextExt};
 
+    let current_uri = webview.uri().map(|u| u.to_string());
+
     if let Some((pixbuf, data_url)) = extract_favicon_from_webview(webview) {
-        apply_favicon(app, tab_id, pixbuf, data_url);
+        apply_favicon(app, tab_id, current_uri.as_deref(), pixbuf, data_url);
         return;
     }
 
     // Fallback for cached favicons: query WebKitGTK's FaviconDatabase directly by current URI
-    if let (Some(ctx), Some(uri)) = (webview.context(), webview.uri()) {
-        let uri_str = uri.to_string();
+    if let (Some(ctx), Some(uri_str)) = (webview.context(), current_uri) {
         if !uri_str.trim().is_empty() {
             if let Some(db) = ctx.favicon_database() {
                 let app_clone = app.clone();
                 let id_clone = tab_id.to_string();
+                let uri_clone = uri_str.clone();
                 db.favicon(&uri_str, webkit2gtk::gio::Cancellable::NONE, move |res| {
                     if let Ok(surface) = res {
                         if let Some((pixbuf, data_url)) = surface_to_pixbuf_and_data_url(surface) {
-                            apply_favicon(&app_clone, &id_clone, pixbuf, data_url);
+                            apply_favicon(&app_clone, &id_clone, Some(&uri_clone), pixbuf, data_url);
                         }
                     }
                 });
@@ -180,10 +214,14 @@ pub fn sync_overlay_geometry(app: &AppHandle) {
         if let (Ok(inner_pos), Ok(inner_size)) = (main.inner_position(), main.inner_size()) {
             let scale = main.scale_factor().unwrap_or(1.0);
             let log_width = (inner_size.width as f64 / scale).max(1.0);
+            let max_height = (inner_size.height as f64 / scale).max(1.0);
             let log_height = if mode == OVERLAY_MODE_URL_BAR {
-                URL_BAR_OVERLAY_HEIGHT
+                let requested = OVERLAY_URL_BAR_HEIGHT
+                    .load(Ordering::SeqCst)
+                    .max(DEFAULT_URL_BAR_OVERLAY_HEIGHT) as f64;
+                requested.min(max_height)
             } else {
-                (inner_size.height as f64 / scale).max(1.0)
+                max_height
             };
 
             let _ = overlay.set_position(inner_pos);
@@ -218,9 +256,23 @@ fn present_overlay_window(app: &AppHandle, focus: bool, timestamp: Option<u32>) 
     }
 }
 
-/// Shows the floating address bar strip (height 52px) without re-emitting an event back to Angular.
+/// Shows the floating address bar strip without re-emitting an event back to Angular.
 pub fn show_overlay_url_bar_only(app: &AppHandle, focus: bool) {
+    if OVERLAY_MODE.load(Ordering::SeqCst) == OVERLAY_MODE_HIDDEN {
+        OVERLAY_URL_BAR_HEIGHT.store(DEFAULT_URL_BAR_OVERLAY_HEIGHT, Ordering::SeqCst);
+    }
     OVERLAY_MODE.store(OVERLAY_MODE_URL_BAR, Ordering::SeqCst);
+    sync_overlay_geometry(app);
+    present_overlay_window(app, focus, None);
+}
+
+/// Shows the floating URL bar / top overlay strip expanded to a specific height (e.g. for password prompts).
+pub fn show_overlay_url_bar_with_height(app: &AppHandle, height: f64, focus: bool) {
+    let target_h = (height.round() as usize).max(DEFAULT_URL_BAR_OVERLAY_HEIGHT);
+    OVERLAY_URL_BAR_HEIGHT.store(target_h, Ordering::SeqCst);
+    if OVERLAY_MODE.load(Ordering::SeqCst) != OVERLAY_MODE_FULL {
+        OVERLAY_MODE.store(OVERLAY_MODE_URL_BAR, Ordering::SeqCst);
+    }
     sync_overlay_geometry(app);
     present_overlay_window(app, focus, None);
 }
@@ -261,6 +313,9 @@ pub fn show_overlay_drawer_from_hover(app: &AppHandle, timestamp: Option<u32>) {
 
 /// Triggered from native GTK Ctrl+L / Alt+D / Alt+/ shortcut: shows the bar and focuses the URL input.
 pub fn show_overlay_url_bar_from_shortcut(app: &AppHandle, timestamp: Option<u32>) {
+    if OVERLAY_MODE.load(Ordering::SeqCst) == OVERLAY_MODE_HIDDEN {
+        OVERLAY_URL_BAR_HEIGHT.store(DEFAULT_URL_BAR_OVERLAY_HEIGHT, Ordering::SeqCst);
+    }
     OVERLAY_MODE.store(OVERLAY_MODE_URL_BAR, Ordering::SeqCst);
     sync_overlay_geometry(app);
     present_overlay_window(app, true, timestamp);
@@ -291,6 +346,7 @@ pub fn show_overlay_full_with_time(app: &AppHandle, timestamp: Option<u32>) {
 /// Hides the overlay window so 100% of clicks and scrolls go directly to the underlying webpage.
 pub fn hide_overlay_window(app: &AppHandle) {
     OVERLAY_MODE.store(OVERLAY_MODE_HIDDEN, Ordering::SeqCst);
+    OVERLAY_URL_BAR_HEIGHT.store(DEFAULT_URL_BAR_OVERLAY_HEIGHT, Ordering::SeqCst);
     if let Ok(mut guard) = LAST_HIDE_TIME.lock() {
         *guard = Some(Instant::now());
     }
@@ -908,6 +964,8 @@ pub fn open_tab(app: AppHandle, url: String, tab_id: Option<String>) -> Result<S
         Url::parse(&url).map_err(|e| e.to_string())?
     };
 
+    crate::history::record_visit(parsed_url.as_str(), true);
+
     let main_window = app.get_window("main").ok_or("Main window not found")?;
 
     // Initialization script:
@@ -916,6 +974,8 @@ pub fn open_tab(app: AppHandle, url: String, tab_id: Option<String>) -> Result<S
     //    to the left on <html dir="rtl"> pages (causing right-edge repaint artifacts on X11).
     //    Keeping the dir="rtl" attribute while setting html CSS direction to ltr and body to rtl
     //    preserves all RTL layouts/selectors while keeping the scrollbar on the right like Chrome.
+    // 3. Password Manager bridge: detects login forms & captures credential submissions for
+    //    the native Rust CredentialsStore (origin is always verified in Rust from webview.uri()).
     let auto_recovery_script = r#"
         (function() {
             function normalizeViewportScrollbar() {
@@ -953,6 +1013,186 @@ pub fn open_tab(app: AppHandle, url: String, tab_id: Option<String>) -> Result<S
                     document.addEventListener('DOMContentLoaded', attachObserver);
                 }
             }
+
+            // --- Password Manager Form Detection & Capture Bridge ---
+            (function initCredentialBridge() {
+                if (window.__vectorCredBridgeInit) return;
+                window.__vectorCredBridgeInit = true;
+
+                function postCredMessage(payload) {
+                    try {
+                        if (window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.vectorCredentials) {
+                            window.webkit.messageHandlers.vectorCredentials.postMessage(JSON.stringify(payload));
+                        }
+                    } catch (_e) {}
+                }
+
+                function isInputVisible(el) {
+                    if (!el || el.disabled || el.type === 'hidden') return false;
+                    var style = window.getComputedStyle(el);
+                    if (!style || style.display === 'none' || style.visibility === 'hidden' || style.opacity === '0') return false;
+                    var rects = el.getClientRects();
+                    return !!(rects && rects.length > 0);
+                }
+
+                function findVisiblePasswordInputs(root) {
+                    var scope = root || document;
+                    var list = scope.querySelectorAll('input[type="password"]');
+                    var visible = [];
+                    for (var i = 0; i < list.length; i++) {
+                        if (isInputVisible(list[i])) visible.push(list[i]);
+                    }
+                    return visible;
+                }
+
+                function findUsernameInput(passwordEl) {
+                    function searchScope(scope) {
+                        var inputs = Array.prototype.slice.call(scope.querySelectorAll('input'));
+                        var pwIdx = inputs.indexOf(passwordEl);
+                        var candidates = [];
+                        for (var i = 0; i < inputs.length; i++) {
+                            var inp = inputs[i];
+                            if (inp === passwordEl) continue;
+                            var t = (inp.type || 'text').toLowerCase();
+                            if (t !== 'email' && t !== 'text' && t !== 'tel' && t !== 'username') continue;
+                            if (!isInputVisible(inp)) continue;
+                            var hint = ((inp.autocomplete || '') + ' ' + (inp.name || '') + ' ' + (inp.id || '') + ' ' + t).toLowerCase();
+                            var score = 0;
+                            if (t === 'email' || hint.indexOf('email') !== -1) score += 30;
+                            if (hint.indexOf('user') !== -1 || hint.indexOf('login') !== -1 || hint.indexOf('account') !== -1) score += 25;
+                            if (pwIdx !== -1 && i < pwIdx) score += 20 - Math.min(19, pwIdx - i);
+                            candidates.push({ el: inp, score: score });
+                        }
+                        candidates.sort(function(a, b) { return b.score - a.score; });
+                        return candidates.length > 0 ? candidates[0].el : null;
+                    }
+
+                    if (passwordEl && passwordEl.form) {
+                        var inForm = searchScope(passwordEl.form);
+                        if (inForm) return inForm;
+                    }
+                    return searchScope(document);
+                }
+
+                var lastNotifiedPwEl = null;
+                var lastFocusNotifyAt = 0;
+                var detectTimer = null;
+
+                function checkLoginFormPresence(forceTrigger) {
+                    var pwInputs = findVisiblePasswordInputs(document);
+                    if (pwInputs.length === 0) {
+                        lastNotifiedPwEl = null;
+                        return;
+                    }
+                    var pwEl = pwInputs[0];
+                    if (!forceTrigger && pwEl === lastNotifiedPwEl) {
+                        return;
+                    }
+                    lastNotifiedPwEl = pwEl;
+                    postCredMessage({
+                        type: 'login_form_detected',
+                        trigger: forceTrigger ? 'focus' : 'auto'
+                    });
+                }
+
+                function scheduleLoginCheck() {
+                    if (detectTimer) clearTimeout(detectTimer);
+                    detectTimer = setTimeout(function() {
+                        checkLoginFormPresence(false);
+                    }, 300);
+                }
+
+                var lastSubmittedKey = '';
+                var lastSubmittedAt = 0;
+
+                function captureFromScope(root) {
+                    var pwInputs = findVisiblePasswordInputs(root);
+                    if (pwInputs.length === 0 && root && root !== document) {
+                        pwInputs = findVisiblePasswordInputs(document);
+                    }
+                    var pwEl = null;
+                    for (var i = 0; i < pwInputs.length; i++) {
+                        if (pwInputs[i].value && pwInputs[i].value.length > 0) {
+                            pwEl = pwInputs[i];
+                            break;
+                        }
+                    }
+                    if (!pwEl) return;
+                    var userEl = findUsernameInput(pwEl);
+                    var username = userEl ? (userEl.value || '').trim() : '';
+                    var password = pwEl.value || '';
+                    if (!username || !password) return;
+
+                    var now = Date.now();
+                    var key = username + '\u0000' + password;
+                    if (key === lastSubmittedKey && (now - lastSubmittedAt) < 2000) return;
+                    lastSubmittedKey = key;
+                    lastSubmittedAt = now;
+
+                    postCredMessage({
+                        type: 'form_submit',
+                        username: username,
+                        password: password
+                    });
+                }
+
+                document.addEventListener('submit', function(e) {
+                    captureFromScope(e.target);
+                }, true);
+
+                document.addEventListener('keydown', function(e) {
+                    if (e.key === 'Enter' && e.target && e.target.tagName === 'INPUT' && e.target.type === 'password') {
+                        captureFromScope(e.target.form || document);
+                    }
+                }, true);
+
+                document.addEventListener('click', function(e) {
+                    var btn = e.target && e.target.closest ? e.target.closest('button, input[type="submit"]') : null;
+                    if (!btn) return;
+                    var bType = (btn.getAttribute('type') || 'submit').toLowerCase();
+                    if (bType === 'submit' || bType === 'button') {
+                        captureFromScope(btn.form || document);
+                    }
+                }, true);
+
+                document.addEventListener('focusin', function(e) {
+                    var target = e.target;
+                    if (!target || target.tagName !== 'INPUT') return;
+                    var pwInputs = findVisiblePasswordInputs(document);
+                    if (pwInputs.length === 0) return;
+                    var pwEl = pwInputs[0];
+                    var userEl = findUsernameInput(pwEl);
+                    if (target !== pwEl && target !== userEl) return;
+                    if (pwEl.value && pwEl.value.length > 0) return;
+                    var now = Date.now();
+                    if ((now - lastFocusNotifyAt) < 1500) return;
+                    lastFocusNotifyAt = now;
+                    checkLoginFormPresence(true);
+                }, true);
+
+                window.addEventListener('popstate', scheduleLoginCheck);
+                window.addEventListener('hashchange', scheduleLoginCheck);
+
+                if (document.readyState === 'loading') {
+                    document.addEventListener('DOMContentLoaded', scheduleLoginCheck);
+                } else {
+                    scheduleLoginCheck();
+                }
+                window.addEventListener('load', scheduleLoginCheck);
+
+                if (typeof MutationObserver !== 'undefined') {
+                    var attachCredObserver = function() {
+                        if (!document.body) return;
+                        var credObs = new MutationObserver(scheduleLoginCheck);
+                        credObs.observe(document.body, { childList: true, subtree: true });
+                    };
+                    if (document.body) {
+                        attachCredObserver();
+                    } else {
+                        document.addEventListener('DOMContentLoaded', attachCredObserver);
+                    }
+                }
+            })();
 
             if ('serviceWorker' in navigator) {
                 // Intercept unhandled errors from broken Service Workers
@@ -1037,10 +1277,39 @@ pub fn open_tab(app: AppHandle, url: String, tab_id: Option<String>) -> Result<S
             is_loading: bool,
         }
 
+        #[derive(serde::Serialize, Clone)]
+        #[serde(rename_all = "camelCase")]
+        struct SaveCredentialPromptPayload {
+            tab_id: String,
+            origin: String,
+            host: String,
+            username: String,
+            password: String,
+        }
+
+        #[derive(serde::Serialize, Clone)]
+        #[serde(rename_all = "camelCase")]
+        struct AutofillAvailablePayload {
+            tab_id: String,
+            origin: String,
+            host: String,
+            accounts: Vec<crate::credentials::CredentialSummary>,
+        }
+
+        #[derive(serde::Deserialize)]
+        struct WebCredentialMessage {
+            #[serde(rename = "type")]
+            msg_type: String,
+            username: Option<String>,
+            password: Option<String>,
+            #[allow(dead_code)]
+            trigger: Option<String>,
+        }
+
         let app_handle = app.clone();
         let tab_id_for_wv = tab_id.clone();
         let _ = tab_webview.with_webview(move |platform_webview| {
-            use webkit2gtk::WebContextExt;
+            use webkit2gtk::{UserContentManagerExt, WebContextExt};
 
             let wv = platform_webview.inner();
 
@@ -1059,10 +1328,128 @@ pub fn open_tab(app: AppHandle, url: String, tab_id: Option<String>) -> Result<S
 
             if let Some(mgr) = wv.website_data_manager() {
                 mgr.set_tls_errors_policy(webkit2gtk::TLSErrorsPolicy::Ignore);
+                if !COOKIE_STORAGE_INIT.swap(true, Ordering::SeqCst) {
+                    configure_persistent_cookies(&mgr);
+                }
             }
             wv.connect_load_failed_with_tls_errors(|_wv, _failing_uri, _certificate, _errors| {
                 true
             });
+
+            // Connect WebView login form / credential capture bridge (origin verified in Rust)
+            if let Some(ucm) = wv.user_content_manager() {
+                ucm.register_script_message_handler("vectorCredentials");
+                let app_for_cred = app_handle.clone();
+                let id_for_cred = tab_id_for_wv.clone();
+                let wv_weak = wv.downgrade();
+                ucm.connect_script_message_received(
+                    Some("vectorCredentials"),
+                    move |_ucm, js_result| {
+                        use crate::credentials::CredentialsStore;
+
+                        let Some(wv_ref) = wv_weak.upgrade() else {
+                            return;
+                        };
+                        let Some(uri_gstr) = wv_ref.uri() else {
+                            return;
+                        };
+                        let uri_str = uri_gstr.to_string();
+                        let Some(origin) = crate::credentials::extract_origin(&uri_str) else {
+                            return;
+                        };
+                        let host = Url::parse(&uri_str)
+                            .ok()
+                            .and_then(|u| u.host_str().map(|h| h.to_string()))
+                            .unwrap_or_else(|| origin.clone());
+
+                        let raw_json = js_result
+                            .js_value()
+                            .map(|v| v.to_string())
+                            .unwrap_or_default();
+
+                        let Ok(msg) = serde_json::from_str::<WebCredentialMessage>(&raw_json) else {
+                            return;
+                        };
+
+                        let store = crate::credentials::HybridCredentialsStore::new();
+                        match msg.msg_type.as_str() {
+                            "form_submit" => {
+                                let username = msg.username.unwrap_or_default().trim().to_string();
+                                let password = msg.password.unwrap_or_default();
+                                if username.is_empty() || password.is_empty() {
+                                    return;
+                                }
+                                if store.has_exact_credential(&origin, &username, &password) {
+                                    return;
+                                }
+                                show_overlay_url_bar_with_height(&app_for_cred, 210.0, false);
+                                if let Some(overlay) = app_for_cred.get_webview_window("overlay") {
+                                    let _ = overlay.emit(
+                                        "prompt-save-credential",
+                                        SaveCredentialPromptPayload {
+                                            tab_id: id_for_cred.clone(),
+                                            origin,
+                                            host,
+                                            username,
+                                            password,
+                                        },
+                                    );
+                                }
+                            }
+                            "login_form_detected" => {
+                                if !is_active_tab(&id_for_cred) {
+                                    return;
+                                }
+                                let Ok(saved_list) = store.get_all_for_origin(&origin) else {
+                                    return;
+                                };
+                                if saved_list.is_empty() {
+                                    return;
+                                }
+
+                                if saved_list.len() == 1 {
+                                    // Chrome-like behavior: single saved account -> auto-fill empty fields immediately
+                                    let cred = &saved_list[0];
+                                    if let (Some(tauri_wv), Ok(script)) = (
+                                        app_for_cred.get_webview(&id_for_cred),
+                                        build_autofill_script(&cred.username, &cred.password, true, false),
+                                    ) {
+                                        let _ = tauri_wv.eval(&script);
+                                    }
+                                } else {
+                                    // Multiple saved accounts -> show account picker card
+                                    let accounts: Vec<crate::credentials::CredentialSummary> =
+                                        saved_list
+                                            .into_iter()
+                                            .map(|c| crate::credentials::CredentialSummary {
+                                                origin: c.origin,
+                                                username: c.username,
+                                                backend: c.backend,
+                                            })
+                                            .collect();
+                                    let h = (140.0 + (accounts.len().min(3) as f64) * 44.0)
+                                        .min(280.0);
+                                    show_overlay_url_bar_with_height(&app_for_cred, h, false);
+                                    if let Some(overlay) =
+                                        app_for_cred.get_webview_window("overlay")
+                                    {
+                                        let _ = overlay.emit(
+                                            "autofill-available",
+                                            AutofillAvailablePayload {
+                                                tab_id: id_for_cred.clone(),
+                                                origin,
+                                                host,
+                                                accounts,
+                                            },
+                                        );
+                                    }
+                                }
+                            }
+                            _ => {}
+                        }
+                    },
+                );
+            }
 
             // Sync webpage favicon to both the Angular tab drawer and the OS window icon
             let app_for_favicon = app_handle.clone();
@@ -1080,6 +1467,9 @@ pub fn open_tab(app: AppHandle, url: String, tab_id: Option<String>) -> Result<S
                 if let Some(title) = webview.title() {
                     let t = title.to_string();
                     if !t.trim().is_empty() {
+                        if let Some(uri) = webview.uri() {
+                            crate::history::update_history_title(&uri.to_string(), &t);
+                        }
                         if is_active_tab(&id_for_title) {
                             update_main_window_title(&app_for_title, Some(&t));
                         }
@@ -1103,6 +1493,7 @@ pub fn open_tab(app: AppHandle, url: String, tab_id: Option<String>) -> Result<S
                 if let Some(uri) = webview.uri() {
                     let u = uri.to_string();
                     if !u.trim().is_empty() {
+                        crate::history::record_visit(&u, false);
                         if let Some(overlay) = app_for_uri.get_webview_window("overlay") {
                             let _ = overlay.emit(
                                 "tab-url-changed",
@@ -1133,6 +1524,9 @@ pub fn open_tab(app: AppHandle, url: String, tab_id: Option<String>) -> Result<S
                         if let Some(title) = webview.title() {
                             let t = title.to_string();
                             if !t.trim().is_empty() {
+                                if let Some(uri) = webview.uri() {
+                                    crate::history::update_history_title(&uri.to_string(), &t);
+                                }
                                 if is_active_tab(&id_for_load) {
                                     update_main_window_title(&app_for_load, Some(&t));
                                 }
@@ -1321,6 +1715,7 @@ pub fn navigate_tab(app: AppHandle, tab_id: String, url: String) -> Result<(), S
     };
 
     if let Some(wv) = app.get_webview(&tab_id) {
+        crate::history::record_visit(parsed_url.as_str(), true);
         set_active_tab_id(Some(tab_id));
         wv.navigate(parsed_url)
             .map_err(|e| e.to_string())?;
@@ -1345,6 +1740,8 @@ pub fn zoom_tab(app: AppHandle, tab_id: Option<String>, action: String) -> Resul
 
 #[tauri::command]
 pub fn clear_browsing_data(app: AppHandle) -> Result<(), String> {
+    crate::history::clear_history();
+
     #[cfg(target_os = "linux")]
     {
         use webkit2gtk::WebsiteDataManagerExtManual;
@@ -1388,7 +1785,137 @@ pub fn show_overlay(app: AppHandle, mode: String) -> Result<(), String> {
 }
 
 #[tauri::command]
+pub fn set_overlay_height(app: AppHandle, height: f64) -> Result<(), String> {
+    let target_h = (height.round() as usize).max(DEFAULT_URL_BAR_OVERLAY_HEIGHT);
+    OVERLAY_URL_BAR_HEIGHT.store(target_h, Ordering::SeqCst);
+    if OVERLAY_MODE.load(Ordering::SeqCst) == OVERLAY_MODE_URL_BAR {
+        sync_overlay_geometry(&app);
+    }
+    Ok(())
+}
+
+#[tauri::command]
 pub fn hide_overlay(app: AppHandle) -> Result<(), String> {
+    hide_overlay_window(&app);
+    Ok(())
+}
+
+fn build_autofill_script(
+    username: &str,
+    password: &str,
+    only_if_empty: bool,
+    focus_password: bool,
+) -> Result<String, String> {
+    let user_json = serde_json::to_string(username).map_err(|e| e.to_string())?;
+    let pass_json = serde_json::to_string(password).map_err(|e| e.to_string())?;
+
+    Ok(format!(
+        r#"
+        (function() {{
+            var u = {user_json};
+            var p = {pass_json};
+            var onlyIfEmpty = {only_if_empty};
+            var focusPw = {focus_password};
+
+            function isVisible(el) {{
+                if (!el || el.disabled || el.type === 'hidden') return false;
+                var style = window.getComputedStyle(el);
+                if (!style || style.display === 'none' || style.visibility === 'hidden' || style.opacity === '0') return false;
+                var rects = el.getClientRects();
+                return !!(rects && rects.length > 0);
+            }}
+
+            function setNativeValue(el, val) {{
+                if (!el) return;
+                var proto = Object.getPrototypeOf(el);
+                var desc = Object.getOwnPropertyDescriptor(proto, 'value')
+                    || Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value');
+                if (desc && desc.set) {{
+                    desc.set.call(el, val);
+                }} else {{
+                    el.value = val;
+                }}
+                el.dispatchEvent(new Event('input', {{ bubbles: true }}));
+                el.dispatchEvent(new Event('change', {{ bubbles: true }}));
+            }}
+
+            function findUsername(pwEl) {{
+                function searchScope(scope) {{
+                    var inputs = Array.prototype.slice.call(scope.querySelectorAll('input'));
+                    var pwIdx = inputs.indexOf(pwEl);
+                    var candidates = [];
+                    for (var i = 0; i < inputs.length; i++) {{
+                        var inp = inputs[i];
+                        if (inp === pwEl) continue;
+                        var t = (inp.type || 'text').toLowerCase();
+                        if (t !== 'email' && t !== 'text' && t !== 'tel' && t !== 'username') continue;
+                        if (!isVisible(inp)) continue;
+                        var hint = ((inp.autocomplete || '') + ' ' + (inp.name || '') + ' ' + (inp.id || '') + ' ' + t).toLowerCase();
+                        var score = 0;
+                        if (t === 'email' || hint.indexOf('email') !== -1) score += 30;
+                        if (hint.indexOf('user') !== -1 || hint.indexOf('login') !== -1 || hint.indexOf('account') !== -1) score += 25;
+                        if (pwIdx !== -1 && i < pwIdx) score += 20 - Math.min(19, pwIdx - i);
+                        candidates.push({{ el: inp, score: score }});
+                    }}
+                    candidates.sort(function(a, b) {{ return b.score - a.score; }});
+                    return candidates.length > 0 ? candidates[0].el : null;
+                }}
+                if (pwEl && pwEl.form) {{
+                    var inForm = searchScope(pwEl.form);
+                    if (inForm) return inForm;
+                }}
+                return searchScope(document);
+            }}
+
+            var pwInputs = Array.prototype.slice.call(document.querySelectorAll('input[type="password"]')).filter(isVisible);
+            var pwEl = pwInputs[0] || null;
+            if (!pwEl) return;
+
+            var userEl = findUsername(pwEl);
+            if (onlyIfEmpty) {{
+                var existingPw = (pwEl.value || '').trim();
+                var existingUser = userEl ? (userEl.value || '').trim() : '';
+                if (existingPw.length > 0) return;
+                if (existingUser.length > 0 && existingUser !== u) return;
+            }}
+
+            if (userEl) {{
+                setNativeValue(userEl, u);
+            }}
+            setNativeValue(pwEl, p);
+            if (focusPw) {{
+                pwEl.focus();
+            }}
+        }})();
+        "#,
+        user_json = user_json,
+        pass_json = pass_json,
+        only_if_empty = only_if_empty,
+        focus_password = focus_password
+    ))
+}
+
+/// Fills a saved credential into the active tab's login form after verifying Exact Origin Match in Rust.
+#[tauri::command]
+pub fn autofill_credential(app: AppHandle, tab_id: String, username: String) -> Result<(), String> {
+    use crate::credentials::{CredentialsStore, HybridCredentialsStore};
+
+    let wv = app
+        .get_webview(&tab_id)
+        .ok_or("Target tab webview not found")?;
+    let current_url = wv.url().map_err(|e| e.to_string())?;
+    let origin = crate::credentials::extract_origin(current_url.as_str())
+        .ok_or("Current page does not have a valid HTTP(S) origin")?;
+
+    let store = HybridCredentialsStore::new();
+    let saved_list = store.get_all_for_origin(&origin)?;
+    let cred = saved_list
+        .into_iter()
+        .find(|c| c.username == username)
+        .ok_or("No matching saved credential for this origin")?;
+
+    let fill_script = build_autofill_script(&cred.username, &cred.password, false, true)?;
+    wv.eval(&fill_script).map_err(|e| e.to_string())?;
     hide_overlay_window(&app);
     Ok(())
 }

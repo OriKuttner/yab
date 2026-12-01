@@ -62,16 +62,81 @@
         id="url-input"
         type="text"
         class="address-input"
+        autocomplete="off"
+        spellcheck="false"
         placeholder="Search or enter web address"
         [ngModel]="urlInputValue()"
-        (ngModelChange)="urlInputValue.set($event)"
+        (ngModelChange)="onUrlInputChange($event)"
         (focus)="onInputFocus()"
         (blur)="onInputBlur()"
-        (keydown.enter)="navigateToUrl()"
-        (keydown.escape)="onInputEscape()"
+        (keydown)="onUrlInputKeydown($event)"
       />
 
       <span class="shortcut-hint">Ctrl + L</span>
+
+      <!-- Omnibox Autocomplete Dropdown -->
+      <div
+        class="omnibox-dropdown"
+        *ngIf="isInputFocused() && suggestions().length > 0"
+        (mousedown)="$event.preventDefault()"
+      >
+        <div
+          *ngFor="let item of suggestions(); let i = index"
+          class="suggestion-item"
+          [class.selected]="i === selectedSuggestionIndex()"
+          (mouseenter)="selectedSuggestionIndex.set(i)"
+          (click)="selectSuggestion(item)"
+        >
+          <div class="suggestion-icon">
+            <img
+              *ngIf="item.favicon && item.source !== 'search'"
+              [src]="item.favicon"
+              class="suggestion-favicon"
+              alt=""
+            />
+            <!-- Search Icon (DuckDuckGo fallback) -->
+            <svg
+              *ngIf="item.source === 'search'"
+              width="14"
+              height="14"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="2"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+            >
+              <circle cx="11" cy="11" r="8"/>
+              <line x1="21" y1="21" x2="16.65" y2="16.65"/>
+            </svg>
+            <!-- History / Tab Default Globe Icon -->
+            <svg
+              *ngIf="item.source !== 'search' && !item.favicon"
+              width="14"
+              height="14"
+              viewBox="0 0 24 24"
+              fill="none"
+              stroke="currentColor"
+              stroke-width="2"
+              stroke-linecap="round"
+              stroke-linejoin="round"
+            >
+              <circle cx="12" cy="12" r="10"/>
+              <polyline points="12 6 12 12 16 14"/>
+            </svg>
+          </div>
+
+          <div class="suggestion-text">
+            <span class="suggestion-title">{{ item.title || item.host }}</span>
+            <span class="suggestion-meta" *ngIf="item.source !== 'search'">{{ item.url }}</span>
+            <span class="suggestion-meta" *ngIf="item.source === 'search'">DuckDuckGo Search</span>
+          </div>
+
+          <span class="suggestion-badge tab-badge-pill" *ngIf="item.source === 'tab'">Switch to tab</span>
+          <span class="suggestion-badge history-badge-pill" *ngIf="item.source === 'history'">History</span>
+          <span class="suggestion-badge search-badge-pill" *ngIf="item.source === 'search'">Search</span>
+        </div>
+      </div>
     </div>
 
     <div class="action-controls">
@@ -95,6 +160,94 @@
       </button>
     </div>
   </header>
+
+  <!-- Floating Password Manager: Save Password Prompt -->
+  <div
+    class="password-card"
+    [class.below-bar]="isUrlBarVisible()"
+    *ngIf="savePrompt() as prompt"
+  >
+    <div class="password-card-header">
+      <div class="password-icon">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M21 2l-2 2m-7.61 7.61a5.5 5.5 0 1 1-7.778 7.778 5.5 5.5 0 0 1 7.777-7.777zm0 0L15.5 7.5m0 0l3 3L22 7l-3-3m-3.5 3.5L19 4"/>
+        </svg>
+      </div>
+      <div class="password-heading">
+        <div class="password-title">Save password?</div>
+        <div class="password-host">{{ prompt.host }}</div>
+      </div>
+      <button class="password-close-btn" (click)="dismissSaveCredential()" title="Dismiss">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+          <line x1="18" y1="6" x2="6" y2="18"/>
+          <line x1="6" y1="6" x2="18" y2="18"/>
+        </svg>
+      </button>
+    </div>
+
+    <div class="password-details">
+      <div class="password-field-row">
+        <span class="password-field-label">Username</span>
+        <span class="password-field-value">{{ prompt.username }}</span>
+      </div>
+      <div class="password-field-row">
+        <span class="password-field-label">Password</span>
+        <span class="password-field-value">••••••••••••</span>
+      </div>
+    </div>
+
+    <div class="password-actions">
+      <button class="pw-btn-secondary" (click)="dismissSaveCredential()">Not now</button>
+      <button
+        class="pw-btn-primary"
+        [disabled]="isSavingCredential()"
+        (click)="confirmSaveCredential()"
+      >
+        {{ isSavingCredential() ? 'Saving...' : 'Save' }}
+      </button>
+    </div>
+  </div>
+
+  <!-- Floating Password Manager: Autofill Available Prompt -->
+  <div
+    class="password-card"
+    [class.below-bar]="isUrlBarVisible()"
+    *ngIf="!savePrompt() && autofillPrompt() as af"
+  >
+    <div class="password-card-header">
+      <div class="password-icon">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M21 2l-2 2m-7.61 7.61a5.5 5.5 0 1 1-7.778 7.778 5.5 5.5 0 0 1 7.777-7.777zm0 0L15.5 7.5m0 0l3 3L22 7l-3-3m-3.5 3.5L19 4"/>
+        </svg>
+      </div>
+      <div class="password-heading">
+        <div class="password-title">Use saved login</div>
+        <div class="password-host">{{ af.host }}</div>
+      </div>
+      <button class="password-close-btn" (click)="dismissAutofill()" title="Dismiss">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+          <line x1="18" y1="6" x2="6" y2="18"/>
+          <line x1="6" y1="6" x2="18" y2="18"/>
+        </svg>
+      </button>
+    </div>
+
+    <div class="autofill-list">
+      <button
+        *ngFor="let account of af.accounts.slice(0, 3)"
+        class="autofill-account-btn"
+        (click)="applyAutofill(account.username)"
+      >
+        <div class="autofill-account-info">
+          <span class="autofill-username">{{ account.username }}</span>
+          <span class="autofill-backend">
+            {{ account.backend === 'os_keyring' ? 'OS Keyring' : 'Encrypted Vault' }}
+          </span>
+        </div>
+        <span class="autofill-action-label">Fill</span>
+      </button>
+    </div>
+  </div>
 
   <!-- Drawer Backdrop: clicking outside closes drawer and returns to site -->
   <div class="drawer-backdrop" *ngIf="isDrawerOpen()" (click)="closeDrawerAndHide()"></div>

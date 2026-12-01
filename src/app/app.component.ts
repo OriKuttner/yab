@@ -20,6 +20,36 @@ export interface TlsCheckResult {
   details: string;
 }
 
+export interface UrlSuggestion {
+  url: string;
+  title: string;
+  host: string;
+  favicon: string;
+  source: "tab" | "history" | "search";
+  tabId?: string;
+}
+
+export interface CredentialSummary {
+  origin: string;
+  username: string;
+  backend: string;
+}
+
+export interface SaveCredentialPrompt {
+  tabId: string;
+  origin: string;
+  host: string;
+  username: string;
+  password: string;
+}
+
+export interface AutofillPrompt {
+  tabId: string;
+  origin: string;
+  host: string;
+  accounts: CredentialSummary[];
+}
+
 @Component({
   selector: "app-root",
   standalone: true,
@@ -39,6 +69,18 @@ export class AppComponent {
   isInputFocused = signal<boolean>(false);
   isAiModeActive = signal<boolean>(false);
 
+  // Omnibox Autocomplete state
+  suggestions = signal<UrlSuggestion[]>([]);
+  selectedSuggestionIndex = signal<number>(-1);
+  private suggestionDebounceTimer: any = null;
+  private suggestionRequestId = 0;
+  private readonly SUGGESTION_DEBOUNCE_MS = 250;
+
+  // Password Manager state
+  savePrompt = signal<SaveCredentialPrompt | null>(null);
+  autofillPrompt = signal<AutofillPrompt | null>(null);
+  isSavingCredential = signal<boolean>(false);
+
   // TLS Interstitial state
   tlsError = signal<TlsCheckResult | null>(null);
   showAdvancedTls = signal<boolean>(false);
@@ -54,6 +96,10 @@ export class AppComponent {
   hasActiveWebpage = computed(() => {
     const active = this.activeTab();
     return !!active && !!active.url && !this.tlsError();
+  });
+
+  hasPasswordPrompt = computed(() => {
+    return !!this.savePrompt() || !!this.autofillPrompt();
   });
 
   // URL bar visibility logic:
@@ -107,6 +153,12 @@ export class AppComponent {
           if (this.activeTabId() === tabId && !this.isInputFocused()) {
             this.urlInputValue.set(url);
           }
+          // Dismiss stale autofill banner if navigation left the prompt's origin
+          const currentAutofill = this.autofillPrompt();
+          if (currentAutofill && currentAutofill.tabId === tabId && !url.startsWith(currentAutofill.origin)) {
+            this.autofillPrompt.set(null);
+            this.maybeHideAfterPromptDismiss();
+          }
         }
       });
       listen<{ tabId: string; isLoading: boolean }>("tab-loading-changed", (event) => {
@@ -125,6 +177,28 @@ export class AppComponent {
           );
         }
       });
+      listen<SaveCredentialPrompt>("prompt-save-credential", (event) => {
+        if (event.payload && event.payload.username && event.payload.password) {
+          this.clearAutoHideTimer();
+          this.autofillPrompt.set(null);
+          this.savePrompt.set(event.payload);
+          this.cdr.detectChanges();
+          this.syncOverlayDropdownHeight();
+        }
+      });
+      listen<AutofillPrompt>("autofill-available", (event) => {
+        if (
+          event.payload &&
+          Array.isArray(event.payload.accounts) &&
+          event.payload.accounts.length > 0 &&
+          !this.savePrompt()
+        ) {
+          this.clearAutoHideTimer();
+          this.autofillPrompt.set(event.payload);
+          this.cdr.detectChanges();
+          this.syncOverlayDropdownHeight();
+        }
+      });
       listen("clear-browsing-data-request", () => this.clearBrowsingData());
     } catch (e) {
       console.warn("Failed to register Tauri event listeners:", e);
@@ -140,11 +214,21 @@ export class AppComponent {
 
   private scheduleAutoHide(delayMs: number = this.AUTO_HIDE_DELAY_MS) {
     this.clearAutoHideTimer();
-    if (!this.hasActiveWebpage() || this.isDrawerOpen() || this.isInputFocused()) {
+    if (
+      !this.hasActiveWebpage() ||
+      this.isDrawerOpen() ||
+      this.isInputFocused() ||
+      this.hasPasswordPrompt()
+    ) {
       return;
     }
     this.autoHideTimeout = setTimeout(() => {
-      if (this.hasActiveWebpage() && !this.isDrawerOpen() && !this.isInputFocused()) {
+      if (
+        this.hasActiveWebpage() &&
+        !this.isDrawerOpen() &&
+        !this.isInputFocused() &&
+        !this.hasPasswordPrompt()
+      ) {
         this.closeDrawerAndHide();
       }
     }, delayMs);
@@ -152,20 +236,24 @@ export class AppComponent {
 
   private handleNativeTopHover() {
     this.isHoveringTop.set(true);
-    if (!this.isInputFocused()) {
+    if (!this.isInputFocused() && !this.hasPasswordPrompt()) {
       this.scheduleAutoHide(this.AUTO_HIDE_DELAY_MS);
     }
   }
 
   private handleOverlayUnfocused() {
     this.isInputFocused.set(false);
+    this.clearSuggestions();
     const input = document.getElementById("url-input") as HTMLInputElement;
     if (input) input.blur();
-    this.scheduleAutoHide(this.AUTO_HIDE_DELAY_MS);
+    if (!this.hasPasswordPrompt()) {
+      this.scheduleAutoHide(this.AUTO_HIDE_DELAY_MS);
+    }
   }
 
   private openDrawerFromShortcut() {
     this.clearAutoHideTimer();
+    this.clearSuggestions();
     this.isHoveringTop.set(true);
     this.isDrawerOpen.set(true);
     this.cdr.detectChanges();
@@ -274,43 +362,314 @@ export class AppComponent {
       return;
     }
 
-    // Escape -> Close floating bar/drawer if an active webpage exists underneath
+    // Escape -> Close suggestions, password prompts, or floating bar/drawer
     if (code === "Escape" && this.hasActiveWebpage()) {
       event.preventDefault();
+      if (this.suggestions().length > 0) {
+        this.clearSuggestions();
+        return;
+      }
+      if (this.hasPasswordPrompt()) {
+        this.savePrompt.set(null);
+        this.autofillPrompt.set(null);
+        this.maybeHideAfterPromptDismiss();
+        return;
+      }
       this.closeDrawerAndHide();
     }
   }
 
+  private clearSuggestionTimer() {
+    if (this.suggestionDebounceTimer) {
+      clearTimeout(this.suggestionDebounceTimer);
+      this.suggestionDebounceTimer = null;
+    }
+  }
+
+  clearSuggestions() {
+    this.clearSuggestionTimer();
+    this.suggestionRequestId++;
+    if (this.suggestions().length > 0 || this.selectedSuggestionIndex() !== -1) {
+      this.suggestions.set([]);
+      this.selectedSuggestionIndex.set(-1);
+      this.syncOverlayDropdownHeight();
+    }
+  }
+
+  onUrlInputChange(value: string) {
+    this.urlInputValue.set(value);
+    this.selectedSuggestionIndex.set(-1);
+    this.clearSuggestionTimer();
+
+    if (!this.isInputFocused()) {
+      return;
+    }
+
+    const reqId = ++this.suggestionRequestId;
+    this.suggestionDebounceTimer = setTimeout(() => {
+      this.fetchUrlSuggestions(value, reqId);
+    }, this.SUGGESTION_DEBOUNCE_MS);
+  }
+
+  private async fetchUrlSuggestions(rawQuery: string, requestId: number) {
+    const trimmed = rawQuery.trim();
+    const lower = trimmed.toLowerCase();
+
+    // Find matching open tabs (excluding currently active tab)
+    const openTabMatches: UrlSuggestion[] = [];
+    if (lower.length > 0) {
+      const activeId = this.activeTabId();
+      for (const tab of this.tabs()) {
+        if (tab.id === activeId || !tab.url) continue;
+        if (
+          tab.title.toLowerCase().includes(lower) ||
+          tab.url.toLowerCase().includes(lower)
+        ) {
+          let host = tab.url;
+          try {
+            host = new URL(tab.url).host;
+          } catch (_e) {}
+          openTabMatches.push({
+            url: tab.url,
+            title: tab.title || host,
+            host,
+            favicon: tab.favicon || "",
+            source: "tab",
+            tabId: tab.id,
+          });
+          if (openTabMatches.length >= 2) break;
+        }
+      }
+    }
+
+    let backendMatches: UrlSuggestion[] = [];
+    try {
+      const { invoke } = await import("@tauri-apps/api/core");
+      // Rust searches SQLite history first and only falls back to DuckDuckGo if no local history matches
+      backendMatches = await invoke<UrlSuggestion[]>("get_url_suggestions", {
+        query: trimmed,
+      });
+    } catch (err) {
+      console.warn("Failed to fetch URL suggestions:", err);
+    }
+
+    if (requestId !== this.suggestionRequestId || !this.isInputFocused()) {
+      return;
+    }
+
+    // Deduplicate by URL, preferring open tab matches first
+    const seenUrls = new Set<string>(openTabMatches.map((m) => m.url));
+    const combined: UrlSuggestion[] = [...openTabMatches];
+    for (const item of backendMatches) {
+      if (!seenUrls.has(item.url)) {
+        seenUrls.add(item.url);
+        combined.push(item);
+      }
+      if (combined.length >= 7) break;
+    }
+
+    this.suggestions.set(combined);
+    this.selectedSuggestionIndex.set(-1);
+    this.cdr.detectChanges();
+    this.syncOverlayDropdownHeight();
+  }
+
+  onUrlInputKeydown(event: KeyboardEvent) {
+    const list = this.suggestions();
+    if (event.key === "ArrowDown") {
+      if (list.length > 0) {
+        event.preventDefault();
+        const next = (this.selectedSuggestionIndex() + 1) % list.length;
+        this.selectedSuggestionIndex.set(next);
+      }
+      return;
+    }
+
+    if (event.key === "ArrowUp") {
+      if (list.length > 0) {
+        event.preventDefault();
+        const curr = this.selectedSuggestionIndex();
+        const next = curr <= 0 ? list.length - 1 : curr - 1;
+        this.selectedSuggestionIndex.set(next);
+      }
+      return;
+    }
+
+    if (event.key === "Enter") {
+      event.preventDefault();
+      const idx = this.selectedSuggestionIndex();
+      if (idx >= 0 && idx < list.length) {
+        this.selectSuggestion(list[idx]);
+      } else {
+        this.clearSuggestions();
+        this.navigateToUrl();
+      }
+      return;
+    }
+
+    if (event.key === "Escape") {
+      event.preventDefault();
+      if (list.length > 0) {
+        this.clearSuggestions();
+      } else {
+        this.onInputEscape();
+      }
+    }
+  }
+
+  async selectSuggestion(item: UrlSuggestion) {
+    this.clearSuggestions();
+    if (item.source === "tab" && item.tabId) {
+      await this.selectTab(item.tabId);
+      return;
+    }
+    this.urlInputValue.set(item.url);
+    await this.navigateToUrl(item.url);
+  }
+
+  private async syncOverlayDropdownHeight() {
+    if (!this.hasActiveWebpage() || this.isDrawerOpen()) {
+      return;
+    }
+
+    let height = 52;
+    const list = this.suggestions();
+    if (this.isInputFocused() && list.length > 0) {
+      height = Math.min(440, 56 + list.length * 50 + 20);
+    } else if (this.savePrompt()) {
+      height = this.isUrlBarVisible() ? 240 : 200;
+    } else if (this.autofillPrompt()) {
+      const count = Math.min(3, this.autofillPrompt()!.accounts.length);
+      const base = this.isUrlBarVisible() ? 150 : 115;
+      height = Math.min(310, base + count * 44);
+    }
+
+    try {
+      const { invoke } = await import("@tauri-apps/api/core");
+      await invoke("set_overlay_height", { height });
+    } catch (_e) {}
+  }
+
+  private async maybeHideAfterPromptDismiss() {
+    if (
+      this.hasActiveWebpage() &&
+      !this.isDrawerOpen() &&
+      !this.isInputFocused() &&
+      !this.isHoveringTop() &&
+      !this.hasPasswordPrompt()
+    ) {
+      await this.closeDrawerAndHide();
+    } else {
+      await this.syncOverlayDropdownHeight();
+      if (!this.isInputFocused() && !this.hasPasswordPrompt()) {
+        this.scheduleAutoHide(this.AUTO_HIDE_DELAY_MS);
+      }
+    }
+  }
+
+  async confirmSaveCredential() {
+    const prompt = this.savePrompt();
+    if (!prompt || this.isSavingCredential()) return;
+
+    this.isSavingCredential.set(true);
+    try {
+      const { invoke } = await import("@tauri-apps/api/core");
+      await invoke<string>("save_credential", {
+        origin: prompt.origin,
+        username: prompt.username,
+        password: prompt.password,
+      });
+    } catch (err) {
+      console.error("Failed to save credential:", err);
+    } finally {
+      this.isSavingCredential.set(false);
+      this.savePrompt.set(null);
+      await this.maybeHideAfterPromptDismiss();
+    }
+  }
+
+  async dismissSaveCredential() {
+    this.savePrompt.set(null);
+    await this.maybeHideAfterPromptDismiss();
+  }
+
+  async applyAutofill(username: string) {
+    const prompt = this.autofillPrompt();
+    if (!prompt) return;
+
+    this.autofillPrompt.set(null);
+    this.isHoveringTop.set(false);
+    this.isInputFocused.set(false);
+    this.clearAutoHideTimer();
+    try {
+      const { invoke } = await import("@tauri-apps/api/core");
+      await invoke("autofill_credential", {
+        tabId: prompt.tabId,
+        username,
+      });
+    } catch (err) {
+      console.error("Failed to autofill credential:", err);
+      await this.maybeHideAfterPromptDismiss();
+    }
+  }
+
+  async dismissAutofill() {
+    this.autofillPrompt.set(null);
+    await this.maybeHideAfterPromptDismiss();
+  }
+
   async closeDrawerAndHide() {
     this.clearAutoHideTimer();
+    this.clearSuggestions();
     this.isDrawerOpen.set(false);
     this.isInputFocused.set(false);
     this.isHoveringTop.set(false);
     const input = document.getElementById("url-input") as HTMLInputElement;
     if (input) input.blur();
 
-    if (this.hasActiveWebpage()) {
+    if (this.hasActiveWebpage() && !this.hasPasswordPrompt()) {
       // Allow WebKitGTK to flush the updated transparent DOM before hiding the X11 overlay surface
       await new Promise<void>((resolve) =>
         requestAnimationFrame(() => requestAnimationFrame(() => resolve()))
       );
-      if (this.hasActiveWebpage() && !this.isDrawerOpen() && !this.isInputFocused() && !this.isHoveringTop()) {
+      if (
+        this.hasActiveWebpage() &&
+        !this.isDrawerOpen() &&
+        !this.isInputFocused() &&
+        !this.isHoveringTop() &&
+        !this.hasPasswordPrompt()
+      ) {
         try {
           const { invoke } = await import("@tauri-apps/api/core");
           await invoke("hide_overlay");
         } catch (e) {}
       }
+    } else if (this.hasPasswordPrompt()) {
+      await this.syncOverlayDropdownHeight();
     }
   }
 
   onTopHover(isHovering: boolean) {
     if (isHovering) {
       this.isHoveringTop.set(true);
-      if (this.hasActiveWebpage() && !this.isDrawerOpen() && !this.isInputFocused() && !this.autoHideTimeout) {
+      if (this.hasPasswordPrompt()) {
+        this.syncOverlayDropdownHeight();
+      } else if (
+        this.hasActiveWebpage() &&
+        !this.isDrawerOpen() &&
+        !this.isInputFocused() &&
+        !this.autoHideTimeout
+      ) {
         this.scheduleAutoHide(this.AUTO_HIDE_DELAY_MS);
       }
     } else {
-      if (this.hasActiveWebpage() && !this.isDrawerOpen() && !this.isInputFocused() && !this.autoHideTimeout) {
+      if (
+        this.hasActiveWebpage() &&
+        !this.isDrawerOpen() &&
+        !this.isInputFocused() &&
+        !this.hasPasswordPrompt() &&
+        !this.autoHideTimeout
+      ) {
         this.scheduleAutoHide(this.AUTO_HIDE_DELAY_MS);
       }
     }
@@ -325,10 +684,16 @@ export class AppComponent {
         .then(({ invoke }) => invoke("show_overlay", { mode: "url_bar_focus" }))
         .catch(() => {});
     }
+    // Show recent local history immediately when focusing an empty address bar
+    if (!this.urlInputValue().trim()) {
+      const reqId = ++this.suggestionRequestId;
+      this.fetchUrlSuggestions("", reqId);
+    }
   }
 
   onInputBlur() {
     this.isInputFocused.set(false);
+    this.clearSuggestions();
     this.scheduleAutoHide(this.AUTO_HIDE_DELAY_MS);
   }
 
@@ -339,16 +704,20 @@ export class AppComponent {
   async toggleDrawer() {
     const next = !this.isDrawerOpen();
     this.isDrawerOpen.set(next);
+    this.clearSuggestions();
     try {
       const { invoke } = await import("@tauri-apps/api/core");
       if (next) {
         this.clearAutoHideTimer();
         await invoke("show_overlay", { mode: "drawer" });
-      } else if (this.hasActiveWebpage()) {
+      } else if (this.hasActiveWebpage() && !this.hasPasswordPrompt()) {
         this.clearAutoHideTimer();
         this.isHoveringTop.set(false);
         this.isInputFocused.set(false);
         await invoke("hide_overlay");
+      } else if (this.hasPasswordPrompt()) {
+        await invoke("show_overlay", { mode: "url_bar" });
+        await this.syncOverlayDropdownHeight();
       }
     } catch (e) {}
   }
@@ -376,6 +745,7 @@ export class AppComponent {
   }
 
   async navigateToUrl(rawInput?: string) {
+    this.clearSuggestions();
     let target = (rawInput ?? this.urlInputValue()).trim();
     if (!target) return;
 
@@ -411,6 +781,7 @@ export class AppComponent {
   }
 
   async executeNavigation(target: string) {
+    this.autofillPrompt.set(null);
     const currentActive = this.activeTab();
     if (!currentActive) {
       // Create a new tab if none exists
@@ -478,6 +849,7 @@ export class AppComponent {
   }
 
   async createTab(url: string = "", forceOpenDrawer: boolean = false) {
+    this.autofillPrompt.set(null);
     const finalId = "tab-" + Date.now() + "-" + Math.floor(Math.random() * 1000);
     const newTab: Tab = {
       id: finalId,
@@ -530,6 +902,7 @@ export class AppComponent {
     try {
       const { invoke } = await import("@tauri-apps/api/core");
       await invoke("clear_browsing_data");
+      this.clearSuggestions();
       // Trigger hard reload on active tab to refresh immediately
       if (this.activeTab()) {
         await this.reloadCurrentTab(true);
@@ -541,6 +914,10 @@ export class AppComponent {
 
   async closeTab(tabId: string, event?: MouseEvent) {
     if (event) event.stopPropagation();
+
+    if (this.autofillPrompt()?.tabId === tabId) {
+      this.autofillPrompt.set(null);
+    }
 
     try {
       const { invoke } = await import("@tauri-apps/api/core");
@@ -578,6 +955,7 @@ export class AppComponent {
   }
 
   async selectTab(tabId: string) {
+    this.autofillPrompt.set(null);
     const tab = this.tabs().find((t) => t.id === tabId);
     if (tab) {
       this.activeTabId.set(tabId);

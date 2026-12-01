@@ -1,5 +1,8 @@
 use tauri::{Emitter, Manager};
 
+pub mod credentials;
+pub mod db;
+pub mod history;
 pub mod tabs;
 
 // Learn more about Tauri commands at https://tauri.app/develop/calling-rust/
@@ -19,6 +22,9 @@ pub fn run() {
                 use webkit2gtk::WebContextExt;
                 if let Some(ctx) = webkit2gtk::WebContext::default() {
                     ctx.set_favicon_database_directory(None);
+                    if let Some(mgr) = ctx.website_data_manager() {
+                        crate::tabs::configure_persistent_cookies(&mgr);
+                    }
                 }
             }
 
@@ -161,7 +167,14 @@ pub fn run() {
             tabs::check_tls_certificate,
             tabs::allow_insecure_host,
             tabs::show_overlay,
-            tabs::hide_overlay
+            tabs::set_overlay_height,
+            tabs::hide_overlay,
+            tabs::autofill_credential,
+            history::get_url_suggestions,
+            credentials::save_credential,
+            credentials::get_credentials_for_origin,
+            credentials::delete_credential,
+            credentials::get_credentials_backend_status
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
