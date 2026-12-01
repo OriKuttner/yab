@@ -1,0 +1,90 @@
+<div class="bookmarks-backdrop">
+  <div class="bookmarks-modal">
+    <div class="bookmarks-header">
+      <h2>Bookmarks</h2>
+      <div class="bookmarks-header-actions">
+        <input
+          type="text"
+          class="bookmarks-search"
+          aria-label="Search bookmarks"
+          [value]="searchQuery()"
+          (input)="searchQuery.set($any($event.target).value)"
+        />
+        <button class="icon-btn" (click)="close.emit()" title="Close Bookmarks">✕</button>
+      </div>
+    </div>
+
+    <div class="bookmarks-toolbar">
+      <label class="folder-create-label">
+        <span>New folder:</span>
+        <input
+          type="text"
+          class="folder-input"
+          [value]="newFolderName()"
+          (input)="newFolderName.set($any($event.target).value)"
+          (keydown.enter)="onCreateFolder()"
+        />
+      </label>
+      <button class="btn-secondary" (click)="onCreateFolder()">Create Folder</button>
+    </div>
+
+    <div class="bookmarks-body">
+      <div
+        class="bookmark-group"
+        (dragover)="$event.preventDefault()"
+        (drop)="onDropToFolder(null, $event)"
+      >
+        <div class="group-title">Bookmarks</div>
+        @for (b of rootBookmarks(); track b.id) {
+          <div class="bookmark-row" draggable="true" (dragstart)="onDragStart(b.id, $event)">
+            <button class="bookmark-link" (click)="openUrl.emit({ url: b.url, newTab: false })">
+              @if (b.favicon) {
+                <img class="bookmark-favicon" [src]="b.favicon" alt="" />
+              }
+              <span class="bookmark-title">{{ b.title }}</span>
+              <span class="bookmark-url">{{ b.url }}</span>
+            </button>
+            <div class="bookmark-actions">
+              <button class="btn-icon-sm" (click)="openUrl.emit({ url: b.url, newTab: true })" title="Open in New Tab">↗</button>
+              <button class="btn-icon-sm btn-danger" (click)="deleteBookmark.emit(b.id)" title="Delete">✕</button>
+            </div>
+          </div>
+        }
+      </div>
+
+      @for (f of _folders(); track f.id) {
+        <div
+          class="bookmark-group"
+          (dragover)="$event.preventDefault()"
+          (drop)="onDropToFolder(f.id, $event)"
+        >
+          <div class="group-header">
+            <span class="group-title">📁 {{ f.name }}</span>
+            <button class="btn-icon-sm btn-danger" (click)="deleteFolder.emit(f.id)" title="Delete Folder">✕</button>
+          </div>
+          @for (b of bookmarksInFolder(f.id); track b.id) {
+            <div class="bookmark-row" draggable="true" (dragstart)="onDragStart(b.id, $event)">
+              <button class="bookmark-link" (click)="openUrl.emit({ url: b.url, newTab: false })">
+                @if (b.favicon) {
+                  <img class="bookmark-favicon" [src]="b.favicon" alt="" />
+                }
+                <span class="bookmark-title">{{ b.title }}</span>
+                <span class="bookmark-url">{{ b.url }}</span>
+              </button>
+              <div class="bookmark-actions">
+                <button class="btn-icon-sm" (click)="openUrl.emit({ url: b.url, newTab: true })" title="Open in New Tab">↗</button>
+                <button class="btn-icon-sm btn-danger" (click)="deleteBookmark.emit(b.id)" title="Delete">✕</button>
+              </div>
+            </div>
+          } @empty {
+            <div class="empty-folder">Empty folder (drag bookmarks here)</div>
+          }
+        </div>
+      }
+
+      @if (filteredBookmarks().length === 0 && _folders().length === 0) {
+        <div class="empty-state">No bookmarks saved yet. Press Ctrl+B or Ctrl+D on any page to bookmark it.</div>
+      }
+    </div>
+  </div>
+</div>

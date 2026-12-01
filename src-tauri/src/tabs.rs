@@ -600,6 +600,30 @@ pub fn handle_gtk_key_press(app: &AppHandle, event: &gdk::EventKey) -> glib::Pro
         return glib::Propagation::Stop;
     }
 
+    // Ctrl + Shift + B / O => Open Bookmarks
+    if is_ctrl && is_shift && !is_alt && (matches(&[keys::b, keys::B], &[56]) || matches(&[keys::o, keys::O], &[32])) {
+        if let Some(overlay) = app.get_webview_window("overlay") {
+            let _ = overlay.emit("open-bookmarks", ());
+        }
+        return glib::Propagation::Stop;
+    }
+
+    // Ctrl + B / D => Toggle Bookmark for current tab
+    if is_ctrl && !is_shift && !is_alt && (matches(&[keys::b, keys::B], &[56]) || matches(&[keys::d, keys::D], &[40])) {
+        if let Some(overlay) = app.get_webview_window("overlay") {
+            let _ = overlay.emit("toggle-bookmark", ());
+        }
+        return glib::Propagation::Stop;
+    }
+
+    // Ctrl + , => Open Settings
+    if is_ctrl && !is_shift && !is_alt && matches(&[keys::comma], &[59]) {
+        if let Some(overlay) = app.get_webview_window("overlay") {
+            let _ = overlay.emit("open-settings", ());
+        }
+        return glib::Propagation::Stop;
+    }
+
     // Ctrl + W => Close active tab
     if is_ctrl && !is_shift && !is_alt && matches(&[keys::w, keys::W], &[25]) {
         if let Some(overlay) = app.get_webview_window("overlay") {

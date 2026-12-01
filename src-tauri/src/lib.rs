@@ -1,5 +1,6 @@
 use tauri::{Emitter, Manager};
 
+pub mod bookmarks;
 pub mod credentials;
 pub mod db;
 pub mod history;
@@ -189,7 +190,15 @@ pub fn run() {
             settings::get_settings,
             settings::save_settings,
             settings::save_session,
-            settings::load_session
+            settings::load_session,
+            bookmarks::get_bookmarks,
+            bookmarks::add_bookmark,
+            bookmarks::delete_bookmark,
+            bookmarks::delete_bookmark_by_url,
+            bookmarks::move_bookmark,
+            bookmarks::create_bookmark_folder,
+            bookmarks::rename_bookmark_folder,
+            bookmarks::delete_bookmark_folder
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

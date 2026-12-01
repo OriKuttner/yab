@@ -84,6 +84,17 @@
 
       <span class="shortcut-hint">Ctrl + L</span>
 
+      @if (hasActiveWebpage()) {
+        <button
+          class="icon-btn"
+          (click)="toggleBookmarkCurrentTab()"
+          [style.color]="isCurrentUrlBookmarked() ? '#eab308' : ''"
+          [title]="isCurrentUrlBookmarked() ? 'Remove Bookmark (Ctrl+B)' : 'Bookmark this page (Ctrl+B)'"
+        >
+          {{ isCurrentUrlBookmarked() ? '★' : '☆' }}
+        </button>
+      }
+
       <!-- Omnibox Autocomplete Dropdown -->
       <div
         class="omnibox-dropdown"
@@ -225,6 +236,11 @@
           <button class="menu-item" (click)="toggleFullscreen()">
             <span class="menu-item-label">Toggle Fullscreen</span>
             <span class="menu-item-shortcut">F11</span>
+          </button>
+
+          <button class="menu-item" (click)="openBookmarks()">
+            <span class="menu-item-label">Bookmarks</span>
+            <span class="menu-item-shortcut">Ctrl+Shift+B</span>
           </button>
 
           <button class="menu-item" (click)="openSettings()">
@@ -637,6 +653,23 @@
         (settingChange)="updateSetting($event.key, $event.value)"
         (clearBrowsingData)="clearBrowsingData()"
       />
+    }
+
+    @if (isBookmarksOpen()) {
+      <app-bookmarks-modal
+        [folders]="bookmarkFolders()"
+        [bookmarks]="bookmarksList()"
+        (close)="closeBookmarks()"
+        (openUrl)="openBookmarkUrl($event.url, $event.newTab)"
+        (deleteBookmark)="deleteBookmark($event)"
+        (moveBookmark)="moveBookmark($event.id, $event.folderId)"
+        (createFolder)="createBookmarkFolder($event)"
+        (deleteFolder)="deleteBookmarkFolder($event)"
+      />
+    }
+
+    @if (toastMessage()) {
+      <div class="toast-pill">{{ toastMessage() }}</div>
     }
 
     <!-- Active tab webview renders directly inside the main window beneath this transparent overlay -->

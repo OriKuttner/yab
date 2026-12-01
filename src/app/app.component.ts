@@ -6,6 +6,11 @@ import {
   DEFAULT_SETTINGS,
   SettingsModalComponent,
 } from "./settings/settings-modal.component";
+import {
+  BookmarkFolder,
+  BookmarkItem,
+  BookmarksModalComponent,
+} from "./bookmarks/bookmarks-modal.component";
 
 export interface Tab {
   id: string;
@@ -74,7 +79,7 @@ export interface DownloadItem {
 @Component({
   selector: "app-root",
   standalone: true,
-  imports: [CommonModule, FormsModule, SettingsModalComponent],
+  imports: [CommonModule, FormsModule, SettingsModalComponent, BookmarksModalComponent],
   templateUrl: "./app.component.html",
   styleUrl: "./app.component.css",
 })
@@ -89,6 +94,18 @@ export class AppComponent {
   settings = signal<BrowserSettings>({ ...DEFAULT_SETTINGS });
   isSettingsOpen = signal<boolean>(false);
   private sessionSaveTimeout: any = null;
+
+  // Bookmarks state
+  isBookmarksOpen = signal<boolean>(false);
+  bookmarkFolders = signal<BookmarkFolder[]>([]);
+  bookmarksList = signal<BookmarkItem[]>([]);
+  isCurrentUrlBookmarked = computed(() => {
+    const tab = this.activeTab();
+    if (!tab || !tab.url) return false;
+    return this.bookmarksList().some((b) => b.url === tab.url);
+  });
+  toastMessage = signal<string | null>(null);
+  private toastTimeout: any = null;
 
   // UI state
   urlInputValue = signal<string>("");
@@ -174,6 +191,9 @@ export class AppComponent {
       listen("open-tab-drawer", () => this.openDrawerFromShortcut());
       listen("new-tab-with-drawer", () => this.createTabWithDrawer());
       listen("open-find-bar", () => this.openFindBar());
+      listen("open-bookmarks", () => this.openBookmarks());
+      listen("toggle-bookmark", () => this.toggleBookmarkCurrentTab());
+      listen("open-settings", () => this.openSettings());
       listen("close-active-tab", () => {
         const currentId = this.activeTabId();
         if (currentId) {
@@ -354,7 +374,8 @@ export class AppComponent {
       !this.hasActiveWebpage() ||
       this.isDrawerOpen() ||
       this.isInputFocused() ||
-      this.isSettingsOpen()
+      this.isSettingsOpen() ||
+      this.isBookmarksOpen()
     ) {
       return;
     }
@@ -364,7 +385,8 @@ export class AppComponent {
         this.hasActiveWebpage() &&
         !this.isDrawerOpen() &&
         !this.isInputFocused() &&
-        !this.isSettingsOpen()
+        !this.isSettingsOpen() &&
+        !this.isBookmarksOpen()
       ) {
         if (this.hasFloatingPanel()) {
           // Keep the overlay visible for the floating panel (e.g. Find bar),
@@ -458,6 +480,20 @@ export class AppComponent {
     if (ctrl && !shift && !alt && code === "Comma") {
       event.preventDefault();
       this.openSettings();
+      return;
+    }
+
+    // Ctrl+Shift+B or Ctrl+Shift+O -> Open Bookmarks
+    if (ctrl && shift && !alt && (code === "KeyB" || code === "KeyO")) {
+      event.preventDefault();
+      this.openBookmarks();
+      return;
+    }
+
+    // Ctrl+B or Ctrl+D -> Quick Bookmark current page
+    if (ctrl && !shift && !alt && (code === "KeyB" || code === "KeyD")) {
+      event.preventDefault();
+      this.toggleBookmarkCurrentTab();
       return;
     }
 
@@ -1072,7 +1108,9 @@ export class AppComponent {
         !this.isDrawerOpen() &&
         !this.isInputFocused() &&
         !this.isHoveringTop() &&
-        !this.hasFloatingPanel()
+        !this.hasFloatingPanel() &&
+        !this.isSettingsOpen() &&
+        !this.isBookmarksOpen()
       ) {
         try {
           const { invoke } = await import("@tauri-apps/api/core");
@@ -1496,6 +1534,7 @@ export class AppComponent {
       if (loaded) {
         this.settings.set({ ...DEFAULT_SETTINGS, ...loaded });
       }
+      await this.loadBookmarks();
 
       if (this.settings().restore_session) {
         const sessionTabs = await invoke<
@@ -1591,6 +1630,155 @@ export class AppComponent {
       await invoke("save_settings", { settings: updated });
     } catch (e) {
       console.error("Failed to save settings:", e);
+    }
+  }
+
+  // --- Bookmarks ---
+  async loadBookmarks() {
+    try {
+      const { invoke } = await import("@tauri-apps/api/core");
+      const data = await invoke<{ folders: BookmarkFolder[]; bookmarks: BookmarkItem[] }>(
+        "get_bookmarks"
+      );
+      if (data) {
+        this.bookmarkFolders.set(data.folders);
+        this.bookmarksList.set(data.bookmarks);
+        this.cdr.detectChanges();
+      }
+    } catch (e) {
+      console.warn("Failed to load bookmarks:", e);
+    }
+  }
+
+  async openBookmarks() {
+    this.clearAutoHideTimer();
+    this.isMenuOpen.set(false);
+    this.isDrawerOpen.set(false);
+    await this.loadBookmarks();
+    this.isBookmarksOpen.set(true);
+    this.cdr.detectChanges();
+    try {
+      const { invoke } = await import("@tauri-apps/api/core");
+      await invoke("show_overlay", { mode: "full" });
+    } catch (_e) {}
+  }
+
+  async closeBookmarks() {
+    this.isBookmarksOpen.set(false);
+    this.cdr.detectChanges();
+    await this.closeDrawerAndHide();
+  }
+
+  async toggleBookmarkCurrentTab() {
+    const tab = this.activeTab();
+    if (!tab || !tab.url) return;
+    const existing = this.bookmarksList().find((b) => b.url === tab.url);
+    try {
+      const { invoke } = await import("@tauri-apps/api/core");
+      if (existing) {
+        await invoke("delete_bookmark_by_url", { url: tab.url });
+        this.showToast("Bookmark removed");
+      } else {
+        await invoke("add_bookmark", {
+          title: tab.title || tab.url,
+          url: tab.url,
+          favicon: tab.favicon || "",
+          folderId: null,
+        });
+        this.showToast(`Bookmarked: ${tab.title || tab.url}`);
+      }
+      await this.loadBookmarks();
+    } catch (e) {
+      console.error("Failed to toggle bookmark:", e);
+    }
+  }
+
+  async showToast(message: string, durationMs: number = 2500) {
+    if (this.toastTimeout) {
+      clearTimeout(this.toastTimeout);
+    }
+    this.toastMessage.set(message);
+    this.cdr.detectChanges();
+
+    const overlayWasHidden =
+      this.hasActiveWebpage() &&
+      !this.isUrlBarVisible() &&
+      !this.hasFloatingPanel() &&
+      !this.isSettingsOpen() &&
+      !this.isBookmarksOpen();
+
+    if (overlayWasHidden) {
+      try {
+        const { invoke } = await import("@tauri-apps/api/core");
+        await invoke("show_overlay", { mode: "url_bar_focus" });
+        await invoke("set_overlay_height", { height: 110 });
+      } catch (_e) {}
+    }
+
+    this.toastTimeout = setTimeout(async () => {
+      this.toastMessage.set(null);
+      this.toastTimeout = null;
+      this.cdr.detectChanges();
+      if (
+        this.hasActiveWebpage() &&
+        !this.isUrlBarVisible() &&
+        !this.hasFloatingPanel() &&
+        !this.isSettingsOpen() &&
+        !this.isBookmarksOpen()
+      ) {
+        await this.closeDrawerAndHide();
+      }
+    }, durationMs);
+  }
+
+  async openBookmarkUrl(url: string, newTab: boolean) {
+    this.isBookmarksOpen.set(false);
+    this.cdr.detectChanges();
+    if (newTab || !this.activeTab()) {
+      await this.createTab(url);
+      await this.closeDrawerAndHide();
+    } else {
+      await this.executeNavigation(url);
+    }
+  }
+
+  async deleteBookmark(id: number) {
+    try {
+      const { invoke } = await import("@tauri-apps/api/core");
+      await invoke("delete_bookmark", { id });
+      await this.loadBookmarks();
+    } catch (e) {
+      console.error("Failed to delete bookmark:", e);
+    }
+  }
+
+  async moveBookmark(id: number, folderId: number | null) {
+    try {
+      const { invoke } = await import("@tauri-apps/api/core");
+      await invoke("move_bookmark", { id, folderId });
+      await this.loadBookmarks();
+    } catch (e) {
+      console.error("Failed to move bookmark:", e);
+    }
+  }
+
+  async createBookmarkFolder(name: string) {
+    try {
+      const { invoke } = await import("@tauri-apps/api/core");
+      await invoke("create_bookmark_folder", { name });
+      await this.loadBookmarks();
+    } catch (e) {
+      console.error("Failed to create bookmark folder:", e);
+    }
+  }
+
+  async deleteBookmarkFolder(id: number) {
+    try {
+      const { invoke } = await import("@tauri-apps/api/core");
+      await invoke("delete_bookmark_folder", { id });
+      await this.loadBookmarks();
+    } catch (e) {
+      console.error("Failed to delete bookmark folder:", e);
     }
   }
 }

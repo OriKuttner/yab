@@ -64,6 +64,28 @@ fn init_db() -> Result<Connection, String> {
             is_active INTEGER NOT NULL DEFAULT 0,
             position INTEGER NOT NULL DEFAULT 0
         );
+
+        CREATE TABLE IF NOT EXISTS bookmark_folders (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            name TEXT NOT NULL UNIQUE,
+            position INTEGER NOT NULL DEFAULT 0,
+            created_at INTEGER NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS bookmarks (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            folder_id INTEGER REFERENCES bookmark_folders(id) ON DELETE CASCADE,
+            title TEXT NOT NULL,
+            url TEXT NOT NULL UNIQUE,
+            favicon TEXT NOT NULL DEFAULT '',
+            position INTEGER NOT NULL DEFAULT 0,
+            created_at INTEGER NOT NULL
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_bookmarks_folder ON bookmarks(folder_id);
+
+        INSERT OR IGNORE INTO bookmark_folders (name, position, created_at)
+        VALUES ('general', 0, strftime('%s', 'now'));
         "#,
     )
     .map_err(|e| format!("Failed to initialize database schema: {}", e))?;
