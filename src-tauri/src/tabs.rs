@@ -619,6 +619,282 @@ pub fn get_user_agent() -> String {
     )
 }
 
+#[cfg(target_os = "linux")]
+fn escape_html(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    for ch in input.chars() {
+        match ch {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            '\'' => out.push_str("&#39;"),
+            _ => out.push(ch),
+        }
+    }
+    out
+}
+
+#[cfg(target_os = "linux")]
+fn percent_encode_query(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    for b in input.bytes() {
+        match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                out.push(b as char);
+            }
+            b' ' => out.push('+'),
+            _ => out.push_str(&format!("%{:02X}", b)),
+        }
+    }
+    out
+}
+
+#[cfg(target_os = "linux")]
+fn build_error_page_html(failing_uri: &str, raw_error: &str) -> String {
+    let host = Url::parse(failing_uri)
+        .ok()
+        .and_then(|u| u.host_str().map(|h| h.to_string()))
+        .unwrap_or_else(|| failing_uri.to_string());
+
+    let err_lower = raw_error.to_lowercase();
+
+    let (heading, subtitle, code, tip) = if err_lower.contains("error resolving")
+        || err_lower.contains("name or service not known")
+        || err_lower.contains("temporary failure in name resolution")
+        || err_lower.contains("no address associated")
+        || err_lower.contains("cannot resolve")
+    {
+        (
+            "This site can\u{2019}t be reached",
+            format!("Check if there is a typo in <strong>{}</strong>.", escape_html(&host)),
+            "ERR_NAME_NOT_RESOLVED",
+            "If spelling is correct, make sure your internet connection is active or search the web instead.",
+        )
+    } else if err_lower.contains("connection refused") || err_lower.contains("could not connect") {
+        (
+            "This site can\u{2019}t be reached",
+            format!("<strong>{}</strong> refused to connect.", escape_html(&host)),
+            "ERR_CONNECTION_REFUSED",
+            "The server may be offline or not accepting connections right now.",
+        )
+    } else if err_lower.contains("timed out") || err_lower.contains("timeout") {
+        (
+            "This site can\u{2019}t be reached",
+            format!("<strong>{}</strong> took too long to respond.", escape_html(&host)),
+            "ERR_CONNECTION_TIMED_OUT",
+            "Check your network connection or try reloading the page in a moment.",
+        )
+    } else if err_lower.contains("network is unreachable") || err_lower.contains("no route to host") {
+        (
+            "No internet connection",
+            format!("Could not reach <strong>{}</strong> because your device appears to be offline.", escape_html(&host)),
+            "ERR_INTERNET_DISCONNECTED",
+            "Check your network cables, Wi-Fi, or router connection and try again.",
+        )
+    } else {
+        (
+            "This page isn\u{2019}t working",
+            format!("Vector Browser could not load <strong>{}</strong>.", escape_html(&host)),
+            "ERR_FAILED",
+            "Verify the web address and try again.",
+        )
+    };
+
+    let safe_host = escape_html(&host);
+    let safe_uri = escape_html(failing_uri);
+    let safe_raw_err = escape_html(raw_error);
+    let search_url = format!(
+        "https://duckduckgo.com/?q={}",
+        percent_encode_query(&host)
+    );
+
+    format!(
+        r#"<!DOCTYPE html>
+<html lang="en" dir="ltr">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>{safe_host}</title>
+<style>
+  * {{ box-sizing: border-box; margin: 0; padding: 0; }}
+  html, body {{
+    width: 100%;
+    height: 100%;
+    background: #f8fafc;
+    color: #0f172a;
+    font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 24px;
+  }}
+  .card {{
+    width: 100%;
+    max-width: 560px;
+    background: #ffffff;
+    border: 1px solid #e2e8f0;
+    border-radius: 16px;
+    padding: 36px 36px 32px;
+    box-shadow: 0 10px 30px rgba(15, 23, 42, 0.06);
+  }}
+  .icon-wrap {{
+    width: 52px;
+    height: 52px;
+    border-radius: 12px;
+    background: #eff6ff;
+    color: #0284c7;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    margin-bottom: 20px;
+  }}
+  h1 {{
+    font-size: 22px;
+    font-weight: 600;
+    letter-spacing: -0.02em;
+    color: #0f172a;
+    margin-bottom: 10px;
+  }}
+  .subtitle {{
+    font-size: 15px;
+    line-height: 1.55;
+    color: #334155;
+    margin-bottom: 10px;
+    word-break: break-word;
+  }}
+  .tip {{
+    font-size: 13.5px;
+    line-height: 1.5;
+    color: #64748b;
+    margin-bottom: 18px;
+  }}
+  .error-code {{
+    display: inline-block;
+    font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+    font-size: 12px;
+    font-weight: 600;
+    color: #475569;
+    background: #f1f5f9;
+    border: 1px solid #e2e8f0;
+    padding: 4px 10px;
+    border-radius: 6px;
+    margin-bottom: 24px;
+  }}
+  .actions {{
+    display: flex;
+    flex-wrap: wrap;
+    gap: 10px;
+    margin-bottom: 22px;
+  }}
+  .btn {{
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    gap: 8px;
+    padding: 10px 18px;
+    border-radius: 8px;
+    font-size: 14px;
+    font-weight: 500;
+    text-decoration: none;
+    cursor: pointer;
+    transition: background-color 0.15s ease, border-color 0.15s ease;
+  }}
+  .btn-primary {{
+    background: #0284c7;
+    color: #ffffff;
+    border: 1px solid #0284c7;
+  }}
+  .btn-primary:hover {{
+    background: #0369a1;
+    border-color: #0369a1;
+  }}
+  .btn-secondary {{
+    background: #ffffff;
+    color: #334155;
+    border: 1px solid #cbd5e1;
+  }}
+  .btn-secondary:hover {{
+    background: #f1f5f9;
+    border-color: #94a3b8;
+  }}
+  .hint {{
+    font-size: 12.5px;
+    color: #64748b;
+    margin-bottom: 16px;
+  }}
+  kbd {{
+    display: inline-block;
+    padding: 2px 6px;
+    font-size: 11px;
+    font-family: inherit;
+    font-weight: 600;
+    color: #334155;
+    background: #f8fafc;
+    border: 1px solid #cbd5e1;
+    border-radius: 4px;
+  }}
+  details {{
+    border-top: 1px solid #f1f5f9;
+    padding-top: 12px;
+    font-size: 12px;
+    color: #64748b;
+  }}
+  summary {{
+    cursor: pointer;
+    user-select: none;
+    font-weight: 500;
+    color: #64748b;
+  }}
+  .details-body {{
+    margin-top: 8px;
+    padding: 10px 12px;
+    background: #f8fafc;
+    border: 1px solid #e2e8f0;
+    border-radius: 8px;
+    font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+    font-size: 11.5px;
+    color: #475569;
+    word-break: break-word;
+  }}
+</style>
+</head>
+<body>
+  <div class="card">
+    <div class="icon-wrap">
+      <svg width="26" height="26" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+        <circle cx="12" cy="12" r="10"/>
+        <line x1="2" y1="12" x2="22" y2="12"/>
+        <path d="M12 2a15.3 15.3 0 0 1 4 10 15.3 15.3 0 0 1-4 10 15.3 15.3 0 0 1-4-10 15.3 15.3 0 0 1 4-10z"/>
+      </svg>
+    </div>
+    <h1>{heading}</h1>
+    <p class="subtitle">{subtitle}</p>
+    <p class="tip">{tip}</p>
+    <div class="error-code">{code}</div>
+    <div class="actions">
+      <a class="btn btn-primary" href="{safe_uri}">Try Again</a>
+      <a class="btn btn-secondary" href="{search_url}">Search on DuckDuckGo</a>
+    </div>
+    <p class="hint">Press <kbd>Ctrl</kbd> + <kbd>L</kbd> to edit the web address.</p>
+    <details>
+      <summary>Technical details</summary>
+      <div class="details-body">{safe_raw_err}</div>
+    </details>
+  </div>
+</body>
+</html>"#,
+        safe_host = safe_host,
+        heading = heading,
+        subtitle = subtitle,
+        tip = tip,
+        code = code,
+        safe_uri = safe_uri,
+        search_url = search_url,
+        safe_raw_err = safe_raw_err
+    )
+}
+
 #[tauri::command]
 pub fn open_tab(app: AppHandle, url: String, tab_id: Option<String>) -> Result<String, String> {
     let tab_id = tab_id.unwrap_or_else(|| {
@@ -874,10 +1150,10 @@ pub fn open_tab(app: AppHandle, url: String, tab_id: Option<String>) -> Result<S
                 }
             });
 
-            // Stop spinner if page load fails
+            // Stop spinner and render a friendly error page when navigation fails
             let app_for_fail = app_handle.clone();
             let id_for_fail = tab_id_for_wv.clone();
-            wv.connect_load_failed(move |_webview, _load_event, _uri, _error| {
+            wv.connect_load_failed(move |webview, _load_event, failing_uri, error| {
                 if let Some(overlay) = app_for_fail.get_webview_window("overlay") {
                     let _ = overlay.emit(
                         "tab-loading-changed",
@@ -887,7 +1163,21 @@ pub fn open_tab(app: AppHandle, url: String, tab_id: Option<String>) -> Result<S
                         },
                     );
                 }
-                false
+
+                let raw_err = error.message().to_string();
+                let err_lower = raw_err.to_lowercase();
+
+                // Ignore benign cancellations caused by redirects, downloads, or rapid navigation
+                if err_lower.contains("cancelled")
+                    || err_lower.contains("interrupted by policy change")
+                    || err_lower.contains("plugin will handle load")
+                {
+                    return false;
+                }
+
+                let html = build_error_page_html(failing_uri, &raw_err);
+                webview.load_alternate_html(&html, failing_uri, None);
+                true
             });
 
             // Listen for mouse hover in top-left corner (drawer + URL bar) or top edge (URL bar only)
