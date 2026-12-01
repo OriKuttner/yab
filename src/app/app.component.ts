@@ -169,10 +169,31 @@ export class AppComponent {
           this.selectTabByIndex(event.payload);
         }
       });
-      listen<string>("open-url-in-new-tab", (event) => {
-        if (typeof event.payload === "string" && event.payload.trim()) {
-          this.createTab(event.payload.trim());
+      const namedTargetTabs = new Map<string, string>();
+      listen<string | { url: string; target?: string }>("open-url-in-new-tab", async (event) => {
+        const payload = event.payload;
+        const url = typeof payload === "string" ? payload.trim() : payload?.url?.trim() || "";
+        const target = typeof payload === "string" ? "_blank" : payload?.target?.trim() || "_blank";
+        if (!url) return;
+
+        if (target.toLowerCase() !== "_blank") {
+          const existingTabId = namedTargetTabs.get(target);
+          if (existingTabId && this.tabs().some((t) => t.id === existingTabId)) {
+            await this.selectTab(existingTabId);
+            try {
+              const { invoke } = await import("@tauri-apps/api/core");
+              await invoke("navigate_tab", { tabId: existingTabId, url });
+            } catch (err) {
+              console.error("Failed to navigate named target tab:", err);
+            }
+            return;
+          }
+          const newTabId = await this.createTab(url);
+          namedTargetTabs.set(target, newTabId);
+          return;
         }
+
+        await this.createTab(url);
       });
       listen<{ tabId: string; title: string }>("tab-title-changed", (event) => {
         const { tabId, title } = event.payload || {};
@@ -1099,7 +1120,13 @@ export class AppComponent {
     if (!target) return;
 
     if (!target.startsWith("http://") && !target.startsWith("https://")) {
-      if (target.includes(".") && !target.includes(" ")) {
+      // localhost, *.localhost, IPv4 or [IPv6] hosts with optional port/path default to http://
+      const localHostPattern = /^(localhost|[\w-]+\.localhost|\d{1,3}(\.\d{1,3}){3}|\[[0-9a-fA-F:]+\])(:\d+)?([/?#].*)?$/i;
+      if (/^(file|about):/i.test(target)) {
+        // Keep explicit file:// and about: URLs as they are
+      } else if (localHostPattern.test(target)) {
+        target = "http://" + target;
+      } else if (target.includes(".") && !target.includes(" ")) {
         target = "https://" + target;
       } else {
         target = `https://duckduckgo.com/?q=${encodeURIComponent(target)}`;
@@ -1234,6 +1261,7 @@ export class AppComponent {
       this.isDrawerOpen.set(forceOpenDrawer || this.tabs().length > 1);
       await this.focusUrlInput();
     }
+    return finalId;
   }
 
   async reloadCurrentTab(bypassCache: boolean = false) {

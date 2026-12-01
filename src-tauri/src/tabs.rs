@@ -1473,21 +1473,37 @@ pub fn open_tab(app: AppHandle, url: String, tab_id: Option<String>) -> Result<S
             document.addEventListener('click', function(e) {
                 var target = e.target;
                 while (target && target !== document) {
-                    if (target.tagName === 'A' && target.getAttribute('target') === '_blank' && target.href) {
-                        e.preventDefault();
-                        e.stopPropagation();
-                        window.location.href = 'yab-new-tab://open?url=' + encodeURIComponent(target.href);
-                        return;
+                    if (target.tagName === 'A' && target.href) {
+                        var t = (target.getAttribute('target') || '').trim();
+                        var tl = t.toLowerCase();
+                        if (t && tl !== '_self' && tl !== '_top' && tl !== '_parent') {
+                            e.preventDefault();
+                            e.stopPropagation();
+                            window.location.href = 'yab-new-tab://open?url=' + encodeURIComponent(target.href) + '&target=' + encodeURIComponent(t);
+                            return;
+                        }
                     }
                     target = target.parentElement;
                 }
             }, true);
             var origOpen = window.open;
-            window.open = function(url) {
+            window.open = function(url, targetName, features) {
                 if (url) {
                     try {
                         var resolved = new URL(url, window.location.href).href;
-                        window.location.href = 'yab-new-tab://open?url=' + encodeURIComponent(resolved);
+                        var t = (typeof targetName === 'string' && targetName.trim()) ? targetName.trim() : '_blank';
+                        if (t.toLowerCase() === '_self') {
+                            window.location.href = resolved;
+                            return window;
+                        }
+                        var f = (typeof features === 'string') ? features.trim() : '';
+                        var isPopup = /(?:^|,)\s*(width|height|innerwidth|innerheight|left|top|screenx|screeny|popup)\s*=/i.test(f)
+                            || /(?:^|,)\s*popup\s*(?:,|$)/i.test(f);
+                        var navUrl = 'yab-new-tab://open?url=' + encodeURIComponent(resolved) + '&target=' + encodeURIComponent(t);
+                        if (isPopup) {
+                            navUrl += '&popup=1&features=' + encodeURIComponent(f);
+                        }
+                        window.location.href = navUrl;
                         return null;
                     } catch (_) {}
                 }
@@ -1495,6 +1511,13 @@ pub fn open_tab(app: AppHandle, url: String, tab_id: Option<String>) -> Result<S
             };
         })();
     "#;
+
+    #[derive(serde::Serialize, Clone)]
+    #[serde(rename_all = "camelCase")]
+    struct OpenUrlInNewTabPayload {
+        url: String,
+        target: String,
+    }
 
     let app_for_new_window = app.clone();
     let app_for_nav = app.clone();
@@ -1506,12 +1529,72 @@ pub fn open_tab(app: AppHandle, url: String, tab_id: Option<String>) -> Result<S
                 .initialization_script(new_tab_script)
                 .on_navigation(move |url| {
                     if url.scheme() == "yab-new-tab" {
-                        if let Some((_, target_url)) = url.query_pairs().find(|(k, _)| k == "url") {
-                            let target = target_url.into_owned();
-                            if !target.is_empty() {
-                                if let Some(overlay) = app_for_nav.get_webview_window("overlay") {
-                                    let _ = overlay.emit("open-url-in-new-tab", target);
+                        let mut target_url = String::new();
+                        let mut target_name = "_blank".to_string();
+                        let mut is_popup = false;
+                        let mut features_str = String::new();
+                        for (k, v) in url.query_pairs() {
+                            if k == "url" {
+                                target_url = v.into_owned();
+                            } else if k == "target" {
+                                let t = v.into_owned();
+                                if !t.is_empty() {
+                                    target_name = t;
                                 }
+                            } else if k == "popup" && v == "1" {
+                                is_popup = true;
+                            } else if k == "features" {
+                                features_str = v.into_owned();
+                            }
+                        }
+                        if !target_url.is_empty() {
+                            if is_popup {
+                                if let Ok(parsed_popup_url) = tauri::Url::parse(&target_url) {
+                                    let mut width: f64 = 800.0;
+                                    let mut height: f64 = 600.0;
+                                    let mut left: Option<f64> = None;
+                                    let mut top: Option<f64> = None;
+                                    for part in features_str.split(',') {
+                                        if let Some((k, v)) = part.split_once('=') {
+                                            let key = k.trim().to_ascii_lowercase();
+                                            if let Ok(val) = v.trim().parse::<f64>() {
+                                                match key.as_str() {
+                                                    "width" | "innerwidth" => width = val.max(200.0),
+                                                    "height" | "innerheight" => height = val.max(150.0),
+                                                    "left" | "screenx" => left = Some(val),
+                                                    "top" | "screeny" => top = Some(val),
+                                                    _ => {}
+                                                }
+                                            }
+                                        }
+                                    }
+                                    let popup_label = format!(
+                                        "popup-{}",
+                                        std::time::SystemTime::now()
+                                            .duration_since(std::time::UNIX_EPOCH)
+                                            .map(|d| d.as_millis())
+                                            .unwrap_or(0)
+                                    );
+                                    let mut builder = tauri::WebviewWindowBuilder::new(
+                                        &app_for_nav,
+                                        popup_label,
+                                        WebviewUrl::External(parsed_popup_url),
+                                    )
+                                    .inner_size(width, height)
+                                    .user_agent(&get_user_agent());
+                                    if let (Some(x), Some(y)) = (left, top) {
+                                        builder = builder.position(x, y);
+                                    }
+                                    let _ = builder.build();
+                                }
+                            } else if let Some(overlay) = app_for_nav.get_webview_window("overlay") {
+                                let _ = overlay.emit(
+                                    "open-url-in-new-tab",
+                                    OpenUrlInNewTabPayload {
+                                        url: target_url,
+                                        target: target_name,
+                                    },
+                                );
                             }
                         }
                         return false;
