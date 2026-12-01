@@ -84,7 +84,38 @@ export class AppComponent {
       listen("focus-address-bar", () => this.focusUrlInput());
       listen("overlay-unfocused", () => this.handleOverlayUnfocused());
       listen("open-tab-drawer", () => this.openDrawerFromShortcut());
-      listen("new-tab-request", () => this.createTab());
+      listen<string>("open-url-in-new-tab", (event) => {
+        if (typeof event.payload === "string" && event.payload.trim()) {
+          this.createTab(event.payload.trim());
+        }
+      });
+      listen<{ tabId: string; title: string }>("tab-title-changed", (event) => {
+        const { tabId, title } = event.payload || {};
+        if (tabId && title) {
+          this.tabs.update((tabs) =>
+            tabs.map((tab) => (tab.id === tabId ? { ...tab, title } : tab))
+          );
+        }
+      });
+      listen<{ tabId: string; url: string }>("tab-url-changed", (event) => {
+        const { tabId, url } = event.payload || {};
+        if (tabId && url) {
+          this.tabs.update((tabs) =>
+            tabs.map((tab) => (tab.id === tabId ? { ...tab, url } : tab))
+          );
+          if (this.activeTabId() === tabId && !this.isInputFocused()) {
+            this.urlInputValue.set(url);
+          }
+        }
+      });
+      listen<{ tabId: string; isLoading: boolean }>("tab-loading-changed", (event) => {
+        const { tabId, isLoading } = event.payload || {};
+        if (tabId && typeof isLoading === "boolean") {
+          this.tabs.update((tabs) =>
+            tabs.map((tab) => (tab.id === tabId ? { ...tab, isLoading } : tab))
+          );
+        }
+      });
       listen("clear-browsing-data-request", () => this.clearBrowsingData());
     } catch (e) {
       console.warn("Failed to register Tauri event listeners:", e);
@@ -138,31 +169,58 @@ export class AppComponent {
 
   @HostListener("window:keydown", ["$event"])
   handleKeyboardShortcuts(event: KeyboardEvent) {
-    // Ctrl+L or Cmd+L -> Focus and show URL bar
-    if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "l") {
-      event.preventDefault();
-      this.focusUrlInput();
-      return;
-    }
+    const ctrl = event.ctrlKey || event.metaKey;
+    const shift = event.shiftKey;
+    const alt = event.altKey;
+    const code = event.code;
 
-    // Ctrl+\ or Cmd+\ -> Toggle Tab Drawer
-    if ((event.ctrlKey || event.metaKey) && event.key === "\\") {
+    // Ctrl+T or Ctrl+\ or Ctrl+Shift+L or Alt+W -> Toggle Tab Drawer
+    if (
+      (ctrl && !shift && !alt && code === "KeyT") ||
+      (ctrl && !alt && (code === "Backslash" || code === "IntlBackslash")) ||
+      (ctrl && shift && !alt && code === "KeyL") ||
+      (alt && !ctrl && !shift && code === "KeyW")
+    ) {
       event.preventDefault();
       this.toggleDrawer();
       return;
     }
 
-    // Ctrl+T or Cmd+T -> Open new tab
-    if ((event.ctrlKey || event.metaKey) && !event.shiftKey && event.key.toLowerCase() === "t") {
+    // Ctrl+L or Alt+D or Alt+/ -> Focus and show URL bar
+    if (
+      (ctrl && !shift && !alt && code === "KeyL") ||
+      (alt && !ctrl && !shift && (code === "KeyD" || code === "Slash"))
+    ) {
       event.preventDefault();
-      this.createTab();
+      this.focusUrlInput();
+      return;
+    }
+
+    // Ctrl++ / Ctrl+= / Ctrl+NumpadAdd -> Zoom In
+    if (ctrl && !alt && (code === "Equal" || code === "NumpadAdd" || event.key === "+")) {
+      event.preventDefault();
+      this.zoomCurrentTab("in");
+      return;
+    }
+
+    // Ctrl+- / Ctrl+NumpadSubtract -> Zoom Out
+    if (ctrl && !alt && (code === "Minus" || code === "NumpadSubtract" || event.key === "-")) {
+      event.preventDefault();
+      this.zoomCurrentTab("out");
+      return;
+    }
+
+    // Ctrl+0 / Ctrl+Numpad0 -> Reset Zoom
+    if (ctrl && !shift && !alt && (code === "Digit0" || code === "Numpad0")) {
+      event.preventDefault();
+      this.zoomCurrentTab("reset");
       return;
     }
 
     // Ctrl+Shift+R or Ctrl+F5 -> Hard Reload (Bypass Cache & Service Worker)
     if (
-      ((event.ctrlKey || event.metaKey) && event.shiftKey && event.key.toLowerCase() === "r") ||
-      ((event.ctrlKey || event.metaKey) && event.key === "F5")
+      (ctrl && shift && !alt && code === "KeyR") ||
+      (ctrl && !alt && code === "F5")
     ) {
       event.preventDefault();
       this.reloadCurrentTab(true);
@@ -171,8 +229,8 @@ export class AppComponent {
 
     // Ctrl+R or F5 -> Normal Reload
     if (
-      ((event.ctrlKey || event.metaKey) && !event.shiftKey && event.key.toLowerCase() === "r") ||
-      (!event.ctrlKey && !event.metaKey && event.key === "F5")
+      (ctrl && !shift && !alt && code === "KeyR") ||
+      (!ctrl && !alt && code === "F5")
     ) {
       event.preventDefault();
       this.reloadCurrentTab(false);
@@ -180,14 +238,14 @@ export class AppComponent {
     }
 
     // Ctrl+Shift+Delete -> Clear Browsing Data
-    if ((event.ctrlKey || event.metaKey) && event.shiftKey && event.key === "Delete") {
+    if (ctrl && shift && code === "Delete") {
       event.preventDefault();
       this.clearBrowsingData();
       return;
     }
 
     // Escape -> Close floating bar/drawer if an active webpage exists underneath
-    if (event.key === "Escape" && this.hasActiveWebpage()) {
+    if (code === "Escape" && this.hasActiveWebpage()) {
       event.preventDefault();
       this.closeDrawerAndHide();
     }
@@ -384,17 +442,7 @@ export class AppComponent {
   }
 
   async createTab(url: string = "") {
-    let finalId = "tab-" + Date.now();
-    if (url) {
-      try {
-        const { invoke } = await import("@tauri-apps/api/core");
-        const rustId = await invoke<string>("open_tab", { url });
-        if (rustId) finalId = rustId;
-      } catch (err) {
-        console.error("Failed to open tab in Tauri:", err);
-      }
-    }
-
+    const finalId = "tab-" + Date.now() + "-" + Math.floor(Math.random() * 1000);
     const newTab: Tab = {
       id: finalId,
       title: url ? url : "New Tab",
@@ -402,14 +450,21 @@ export class AppComponent {
       isLoading: !!url,
     };
 
+    // Register tab before invoking open_tab so fast load/title events always match this tabId
     this.tabs.update((tabs) => [...tabs, newTab]);
     this.activeTabId.set(finalId);
     this.urlInputValue.set(url);
 
     if (url) {
+      try {
+        const { invoke } = await import("@tauri-apps/api/core");
+        await invoke<string>("open_tab", { url, tabId: finalId });
+      } catch (err) {
+        console.error("Failed to open tab in Tauri:", err);
+      }
       await this.closeDrawerAndHide();
     } else {
-      this.isDrawerOpen.set(false);
+      this.isDrawerOpen.set(this.tabs().length > 1);
       await this.focusUrlInput();
     }
   }
@@ -421,6 +476,16 @@ export class AppComponent {
       await invoke("reload_tab", { tabId: active?.id || null, bypassCache });
     } catch (err) {
       console.error("Failed to reload tab in Tauri:", err);
+    }
+  }
+
+  async zoomCurrentTab(action: "in" | "out" | "reset") {
+    const active = this.activeTab();
+    try {
+      const { invoke } = await import("@tauri-apps/api/core");
+      await invoke("zoom_tab", { tabId: active?.id || null, action });
+    } catch (err) {
+      console.error("Failed to zoom tab in Tauri:", err);
     }
   }
 

@@ -70,6 +70,12 @@ pub fn run() {
                         }
                         glib::Propagation::Proceed
                     });
+
+                    // Intercept browser shortcuts at the top-level main window before child WebViews
+                    let app_for_keys = app.handle().clone();
+                    main_gtk.connect_key_press_event(move |_win, event| {
+                        crate::tabs::handle_gtk_key_press(&app_for_keys, event)
+                    });
                 }
 
                 // Wait briefly for the X11 WM to decorate & position main, then snap overlay inside client area
@@ -132,6 +138,7 @@ pub fn run() {
             tabs::switch_tab,
             tabs::navigate_tab,
             tabs::reload_tab,
+            tabs::zoom_tab,
             tabs::clear_browsing_data,
             tabs::check_tls_certificate,
             tabs::allow_insecure_host,

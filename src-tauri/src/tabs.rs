@@ -9,6 +9,7 @@ use url::Url;
 static TAB_COUNTER: AtomicUsize = AtomicUsize::new(1);
 static ALLOWED_INSECURE_HOSTS: Mutex<Option<HashSet<String>>> = Mutex::new(None);
 static LAST_HIDE_TIME: Mutex<Option<Instant>> = Mutex::new(None);
+static ACTIVE_TAB_ID: Mutex<Option<String>> = Mutex::new(None);
 
 pub const OVERLAY_MODE_HIDDEN: u8 = 0;
 pub const OVERLAY_MODE_URL_BAR: u8 = 1;
@@ -17,6 +18,49 @@ pub const OVERLAY_MODE_FULL: u8 = 2;
 pub static OVERLAY_MODE: AtomicU8 = AtomicU8::new(OVERLAY_MODE_FULL);
 
 const URL_BAR_OVERLAY_HEIGHT: f64 = 52.0;
+
+fn set_active_tab_id(id: Option<String>) {
+    if let Ok(mut guard) = ACTIVE_TAB_ID.lock() {
+        *guard = id;
+    }
+}
+
+fn is_active_tab(tab_id: &str) -> bool {
+    ACTIVE_TAB_ID
+        .lock()
+        .ok()
+        .and_then(|g| g.as_deref().map(|active| active == tab_id))
+        .unwrap_or(false)
+}
+
+pub fn update_main_window_title(app: &AppHandle, page_title: Option<&str>) {
+    if let Some(main) = app.get_window("main") {
+        let title = match page_title.map(str::trim).filter(|t| !t.is_empty()) {
+            Some(t) => format!("{} - Vector Browser", t),
+            None => "Vector Browser".to_string(),
+        };
+        let _ = main.set_title(&title);
+    }
+}
+
+fn get_active_tab_webview(app: &AppHandle, preferred_id: Option<&str>) -> Option<tauri::Webview> {
+    if let Some(id) = preferred_id {
+        if let Some(wv) = app.get_webview(id) {
+            return Some(wv);
+        }
+    }
+    if let Ok(guard) = ACTIVE_TAB_ID.lock() {
+        if let Some(ref id) = *guard {
+            if let Some(wv) = app.get_webview(id) {
+                return Some(wv);
+            }
+        }
+    }
+    app.webviews()
+        .into_iter()
+        .find(|(k, _)| k.starts_with("tab-"))
+        .map(|(_, v)| v)
+}
 
 /// Aligns the borderless overlay window strictly inside the main window's
 /// client viewport (inner_position + inner_size), never covering the OS titlebar or borders.
@@ -47,16 +91,31 @@ pub fn sync_overlay_geometry(app: &AppHandle) {
     }
 }
 
+fn present_overlay_window(app: &AppHandle, focus: bool, timestamp: Option<u32>) {
+    if let Some(overlay) = app.get_webview_window("overlay") {
+        let _ = overlay.show();
+        if focus {
+            #[cfg(target_os = "linux")]
+            {
+                use gtk::prelude::*;
+                if let Ok(overlay_gtk) = overlay.gtk_window() {
+                    if let Some(ts) = timestamp {
+                        overlay_gtk.present_with_time(ts);
+                    } else {
+                        overlay_gtk.present();
+                    }
+                }
+            }
+            let _ = overlay.set_focus();
+        }
+    }
+}
+
 /// Shows the floating address bar strip (height 52px) without re-emitting an event back to Angular.
 pub fn show_overlay_url_bar_only(app: &AppHandle, focus: bool) {
     OVERLAY_MODE.store(OVERLAY_MODE_URL_BAR, Ordering::SeqCst);
     sync_overlay_geometry(app);
-    if let Some(overlay) = app.get_webview_window("overlay") {
-        let _ = overlay.show();
-        if focus {
-            let _ = overlay.set_focus();
-        }
-    }
+    present_overlay_window(app, focus, None);
 }
 
 /// Triggered from native GTK mouse hover at y <= 4: shows the bar without stealing input focus.
@@ -77,17 +136,19 @@ pub fn show_overlay_url_bar_from_hover(app: &AppHandle) {
     }
 }
 
-/// Triggered from native GTK Ctrl+L shortcut: shows the bar and focuses the URL input.
-pub fn show_overlay_url_bar_from_shortcut(app: &AppHandle) {
-    show_overlay_url_bar_only(app, true);
+/// Triggered from native GTK Ctrl+L / Alt+D / Alt+/ shortcut: shows the bar and focuses the URL input.
+pub fn show_overlay_url_bar_from_shortcut(app: &AppHandle, timestamp: Option<u32>) {
+    OVERLAY_MODE.store(OVERLAY_MODE_URL_BAR, Ordering::SeqCst);
+    sync_overlay_geometry(app);
+    present_overlay_window(app, true, timestamp);
     if let Some(overlay) = app.get_webview_window("overlay") {
         let _ = overlay.emit("focus-address-bar", ());
     }
 }
 
-/// Triggered from native GTK Ctrl+\ shortcut: expands overlay to full viewport and opens drawer.
-pub fn show_overlay_drawer_from_shortcut(app: &AppHandle) {
-    show_overlay_full(app);
+/// Triggered from native GTK Ctrl+\ / Ctrl+Shift+L / Alt+W shortcut: expands overlay and opens drawer.
+pub fn show_overlay_drawer_from_shortcut(app: &AppHandle, timestamp: Option<u32>) {
+    show_overlay_full_with_time(app, timestamp);
     if let Some(overlay) = app.get_webview_window("overlay") {
         let _ = overlay.emit("open-tab-drawer", ());
     }
@@ -95,12 +156,13 @@ pub fn show_overlay_drawer_from_shortcut(app: &AppHandle) {
 
 /// Expands overlay to fill the entire client viewport (for Start Screen, Tab Drawer, or TLS warning).
 pub fn show_overlay_full(app: &AppHandle) {
+    show_overlay_full_with_time(app, None);
+}
+
+pub fn show_overlay_full_with_time(app: &AppHandle, timestamp: Option<u32>) {
     OVERLAY_MODE.store(OVERLAY_MODE_FULL, Ordering::SeqCst);
     sync_overlay_geometry(app);
-    if let Some(overlay) = app.get_webview_window("overlay") {
-        let _ = overlay.show();
-        let _ = overlay.set_focus();
-    }
+    present_overlay_window(app, true, timestamp);
 }
 
 /// Hides the overlay window so 100% of clicks and scrolls go directly to the underlying webpage.
@@ -115,6 +177,141 @@ pub fn hide_overlay_window(app: &AppHandle) {
     if let Some(main) = app.get_window("main") {
         let _ = main.set_focus();
     }
+    if let Some(active_wv) = get_active_tab_webview(app, None) {
+        let _ = active_wv.set_focus();
+    }
+}
+
+pub fn zoom_active_tab(app: &AppHandle, tab_id: Option<&str>, action: &str) {
+    if let Some(wv) = get_active_tab_webview(app, tab_id) {
+        #[cfg(target_os = "linux")]
+        {
+            use webkit2gtk::WebViewExt;
+            let act = action.to_string();
+            let _ = wv.with_webview(move |platform_webview| {
+                let inner = platform_webview.inner();
+                let current = inner.zoom_level();
+                let next = match act.as_str() {
+                    "in" => (current + 0.1).min(3.0),
+                    "out" => (current - 0.1).max(0.3),
+                    "reset" => 1.0,
+                    _ => current,
+                };
+                inner.set_zoom_level(next);
+            });
+        }
+    }
+}
+
+fn reload_active_tab_internal(app: &AppHandle, tab_id: Option<&str>, bypass_cache: bool) {
+    if let Some(wv) = get_active_tab_webview(app, tab_id) {
+        #[cfg(target_os = "linux")]
+        {
+            use webkit2gtk::WebViewExt;
+            let _ = wv.with_webview(move |platform_webview| {
+                let inner = platform_webview.inner();
+                if bypass_cache {
+                    inner.reload_bypass_cache();
+                } else {
+                    inner.reload();
+                }
+            });
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            let _ = wv.eval("window.location.reload()");
+        }
+    }
+}
+
+/// Top-level layout-independent keyboard shortcut handler attached to the main GTK window.
+/// Uses group-0 Latin keymap lookup + X11 evdev hardware keycodes so shortcuts work identically
+/// in English, Hebrew, or any other active X11 keyboard layout.
+#[cfg(target_os = "linux")]
+pub fn handle_gtk_key_press(app: &AppHandle, event: &gdk::EventKey) -> glib::Propagation {
+    use gdk::keys::constants as keys;
+
+    let keyval = event.keyval();
+    let hw = event.hardware_keycode();
+    let state = event.state();
+    let ts = Some(event.time());
+
+    let is_ctrl = state.contains(gdk::ModifierType::CONTROL_MASK);
+    let is_shift = state.contains(gdk::ModifierType::SHIFT_MASK);
+    let is_alt = state.contains(gdk::ModifierType::MOD1_MASK);
+
+    // Resolve the physical key's base Latin keyval (group 0, level 0) for layout independence
+    let base_keyval = gdk::Display::default()
+        .and_then(|d| gdk::Keymap::for_display(&d))
+        .and_then(|km| km.translate_keyboard_state(hw as u32, gdk::ModifierType::empty(), 0))
+        .map(|(k, _, _, _)| gdk::keys::Key::from(k));
+
+    let matches = |vals: &[gdk::keys::Key], hw_codes: &[u16]| -> bool {
+        vals.contains(&keyval)
+            || base_keyval.map_or(false, |bk| vals.contains(&bk))
+            || hw_codes.contains(&hw)
+    };
+
+    // Ctrl + Shift + R or Ctrl + F5 => Hard reload (bypass cache)
+    if (is_ctrl && is_shift && matches(&[keys::r, keys::R], &[27]))
+        || (is_ctrl && !is_alt && keyval == keys::F5)
+    {
+        reload_active_tab_internal(app, None, true);
+        return glib::Propagation::Stop;
+    }
+
+    // F5 or Ctrl + R => Normal reload
+    if (!is_ctrl && !is_alt && keyval == keys::F5)
+        || (is_ctrl && !is_shift && !is_alt && matches(&[keys::r, keys::R], &[27]))
+    {
+        reload_active_tab_internal(app, None, false);
+        return glib::Propagation::Stop;
+    }
+
+    // Ctrl + '+' / '=' / Numpad '+' => Zoom In
+    if is_ctrl && !is_alt && matches(&[keys::plus, keys::equal, keys::KP_Add], &[21, 86]) {
+        zoom_active_tab(app, None, "in");
+        return glib::Propagation::Stop;
+    }
+
+    // Ctrl + '-' / '_' / Numpad '-' => Zoom Out
+    if is_ctrl && !is_alt && matches(&[keys::minus, keys::underscore, keys::KP_Subtract], &[20, 82]) {
+        zoom_active_tab(app, None, "out");
+        return glib::Propagation::Stop;
+    }
+
+    // Ctrl + '0' / Numpad '0' => Reset Zoom to 100%
+    if is_ctrl && !is_shift && !is_alt && matches(&[keys::_0, keys::KP_0], &[19, 90]) {
+        zoom_active_tab(app, None, "reset");
+        return glib::Propagation::Stop;
+    }
+
+    // Ctrl + T or Ctrl + \ or Ctrl + Shift + L or Alt + W => Open Vertical Tab Drawer
+    if (is_ctrl && !is_shift && !is_alt && matches(&[keys::t, keys::T], &[28]))
+        || (is_ctrl && !is_alt && matches(&[keys::backslash, keys::bar], &[51, 94]))
+        || (is_ctrl && is_shift && !is_alt && matches(&[keys::l, keys::L], &[46]))
+        || (is_alt && !is_ctrl && !is_shift && matches(&[keys::w, keys::W], &[25]))
+    {
+        show_overlay_drawer_from_shortcut(app, ts);
+        return glib::Propagation::Stop;
+    }
+
+    // Ctrl + L or Alt + D or Alt + / => Reveal Floating Address Bar & Focus URL Input
+    if (is_ctrl && !is_shift && !is_alt && matches(&[keys::l, keys::L], &[46]))
+        || (is_alt && !is_ctrl && !is_shift && matches(&[keys::d, keys::D], &[40]))
+        || (is_alt && !is_ctrl && !is_shift && matches(&[keys::slash, keys::question], &[61]))
+    {
+        show_overlay_url_bar_from_shortcut(app, ts);
+        return glib::Propagation::Stop;
+    }
+
+    // Ctrl + Shift + Delete => Clear browsing data
+    if is_ctrl && is_shift && (keyval == keys::Delete || keyval == keys::KP_Delete) {
+        let _ = app.emit("clear-browsing-data-request", ());
+        return glib::Propagation::Stop;
+    }
+
+    glib::Propagation::Proceed
 }
 
 
@@ -405,9 +602,30 @@ pub fn open_tab(app: AppHandle, url: String, tab_id: Option<String>) -> Result<S
     #[cfg(target_os = "linux")]
     {
         use gtk::prelude::*;
-        use gdk::keys::constants as keys;
+
+        #[derive(serde::Serialize, Clone)]
+        #[serde(rename_all = "camelCase")]
+        struct TabTitlePayload {
+            tab_id: String,
+            title: String,
+        }
+
+        #[derive(serde::Serialize, Clone)]
+        #[serde(rename_all = "camelCase")]
+        struct TabUrlPayload {
+            tab_id: String,
+            url: String,
+        }
+
+        #[derive(serde::Serialize, Clone)]
+        #[serde(rename_all = "camelCase")]
+        struct TabLoadingPayload {
+            tab_id: String,
+            is_loading: bool,
+        }
 
         let app_handle = app.clone();
+        let tab_id_for_wv = tab_id.clone();
         let _ = tab_webview.with_webview(move |platform_webview| {
             let wv = platform_webview.inner();
 
@@ -424,6 +642,98 @@ pub fn open_tab(app: AppHandle, url: String, tab_id: Option<String>) -> Result<S
                 true
             });
 
+            // Sync real webpage <title> to the tab list in Angular and the OS window title
+            let app_for_title = app_handle.clone();
+            let id_for_title = tab_id_for_wv.clone();
+            wv.connect_title_notify(move |webview| {
+                if let Some(title) = webview.title() {
+                    let t = title.to_string();
+                    if !t.trim().is_empty() {
+                        if is_active_tab(&id_for_title) {
+                            update_main_window_title(&app_for_title, Some(&t));
+                        }
+                        if let Some(overlay) = app_for_title.get_webview_window("overlay") {
+                            let _ = overlay.emit(
+                                "tab-title-changed",
+                                TabTitlePayload {
+                                    tab_id: id_for_title.clone(),
+                                    title: t,
+                                },
+                            );
+                        }
+                    }
+                }
+            });
+
+            // Sync current webpage URL (including redirects and in-page link clicks) to Angular
+            let app_for_uri = app_handle.clone();
+            let id_for_uri = tab_id_for_wv.clone();
+            wv.connect_uri_notify(move |webview| {
+                if let Some(uri) = webview.uri() {
+                    let u = uri.to_string();
+                    if !u.trim().is_empty() {
+                        if let Some(overlay) = app_for_uri.get_webview_window("overlay") {
+                            let _ = overlay.emit(
+                                "tab-url-changed",
+                                TabUrlPayload {
+                                    tab_id: id_for_uri.clone(),
+                                    url: u,
+                                },
+                            );
+                        }
+                    }
+                }
+            });
+
+            // Sync page loading state so the tab spinner stops once Finished
+            let app_for_load = app_handle.clone();
+            let id_for_load = tab_id_for_wv.clone();
+            wv.connect_load_changed(move |webview, load_event| {
+                let is_loading = !matches!(load_event, webkit2gtk::LoadEvent::Finished);
+                if let Some(overlay) = app_for_load.get_webview_window("overlay") {
+                    let _ = overlay.emit(
+                        "tab-loading-changed",
+                        TabLoadingPayload {
+                            tab_id: id_for_load.clone(),
+                            is_loading,
+                        },
+                    );
+                    if !is_loading {
+                        if let Some(title) = webview.title() {
+                            let t = title.to_string();
+                            if !t.trim().is_empty() {
+                                if is_active_tab(&id_for_load) {
+                                    update_main_window_title(&app_for_load, Some(&t));
+                                }
+                                let _ = overlay.emit(
+                                    "tab-title-changed",
+                                    TabTitlePayload {
+                                        tab_id: id_for_load.clone(),
+                                        title: t,
+                                    },
+                                );
+                            }
+                        }
+                    }
+                }
+            });
+
+            // Stop spinner if page load fails
+            let app_for_fail = app_handle.clone();
+            let id_for_fail = tab_id_for_wv.clone();
+            wv.connect_load_failed(move |_webview, _load_event, _uri, _error| {
+                if let Some(overlay) = app_for_fail.get_webview_window("overlay") {
+                    let _ = overlay.emit(
+                        "tab-loading-changed",
+                        TabLoadingPayload {
+                            tab_id: id_for_fail.clone(),
+                            is_loading: false,
+                        },
+                    );
+                }
+                false
+            });
+
             // Listen for mouse hover near the very top edge of the viewport (y <= 4) to reveal address bar overlay
             wv.add_events(gdk::EventMask::POINTER_MOTION_MASK);
             let app_for_motion = app_handle.clone();
@@ -435,60 +745,72 @@ pub fn open_tab(app: AppHandle, url: String, tab_id: Option<String>) -> Result<S
                 glib::Propagation::Proceed
             });
 
-            let app_for_keys = app_handle.clone();
-            wv.connect_key_press_event(move |wv, event| {
-                let keyval = event.keyval();
-                let state = event.state();
-                let is_ctrl = state.contains(gdk::ModifierType::CONTROL_MASK);
-                let is_shift = state.contains(gdk::ModifierType::SHIFT_MASK);
+            // Customize right-click context menu: replace "Open Link in New Window" with "Open Link in New Tab"
+            let app_for_menu = app_handle.clone();
+            wv.connect_context_menu(move |_wv, context_menu, _event, hit_test_result| {
+                use webkit2gtk::{
+                    ContextMenuAction, ContextMenuExt, ContextMenuItem, ContextMenuItemExt,
+                    HitTestResultExt,
+                };
 
-                // Ctrl + Shift + R or Ctrl + F5 => Hard reload (bypass cache)
-                if (is_ctrl && is_shift && (keyval == keys::r || keyval == keys::R))
-                    || (is_ctrl && keyval == keys::F5)
-                {
-                    wv.reload_bypass_cache();
-                    return glib::Propagation::Stop;
-                }
+                if hit_test_result.context_is_link() {
+                    if let Some(uri) = hit_test_result.link_uri() {
+                        let url_str = uri.to_string();
+                        let mut insert_pos: i32 = 0;
+                        let mut to_remove = Vec::new();
 
-                // F5 or Ctrl + R => Normal reload
-                if (!is_ctrl && keyval == keys::F5)
-                    || (is_ctrl && !is_shift && (keyval == keys::r || keyval == keys::R))
-                {
-                    wv.reload();
-                    return glib::Propagation::Stop;
-                }
+                        for (idx, item) in context_menu.items().into_iter().enumerate() {
+                            if item.stock_action() == ContextMenuAction::OpenLinkInNewWindow {
+                                insert_pos = idx as i32;
+                                to_remove.push(item);
+                            }
+                        }
 
-                // Ctrl + L => Reveal floating address bar overlay and focus URL input
-                if is_ctrl && !is_shift && (keyval == keys::l || keyval == keys::L) {
-                    show_overlay_url_bar_from_shortcut(&app_for_keys);
-                    return glib::Propagation::Stop;
-                }
+                        for item in to_remove {
+                            context_menu.remove(&item);
+                        }
 
-                // Ctrl + \ => Reveal vertical tab drawer overlay
-                if is_ctrl && (keyval == keys::backslash || keyval == keys::bar) {
-                    show_overlay_drawer_from_shortcut(&app_for_keys);
-                    return glib::Propagation::Stop;
-                }
+                        let action = webkit2gtk::gio::SimpleAction::new("open-link-in-new-tab", None);
+                        let app_clone = app_for_menu.clone();
+                        action.connect_activate(move |_action, _param| {
+                            if let Some(overlay) = app_clone.get_webview_window("overlay") {
+                                let _ = overlay.emit("open-url-in-new-tab", url_str.clone());
+                            }
+                        });
 
-                // Ctrl + T => Open new empty tab
-                if is_ctrl && !is_shift && (keyval == keys::t || keyval == keys::T) {
-                    show_overlay_full(&app_for_keys);
-                    if let Some(overlay) = app_for_keys.get_webview_window("overlay") {
-                        let _ = overlay.emit("new-tab-request", ());
+                        let new_tab_item = ContextMenuItem::from_gaction(
+                            &action,
+                            "Open Link in New Tab",
+                            None,
+                        );
+                        context_menu.insert(&new_tab_item, insert_pos);
                     }
-                    return glib::Propagation::Stop;
                 }
 
-                // Ctrl + Shift + Delete => Clear browsing data
-                if is_ctrl && is_shift && (keyval == keys::Delete || keyval == keys::KP_Delete) {
-                    let _ = app_for_keys.emit("clear-browsing-data-request", ());
-                    return glib::Propagation::Stop;
-                }
+                // Return false so WebKitGTK still displays the customized menu
+                false
+            });
 
-                glib::Propagation::Proceed
+            // Intercept target="_blank", window.open(), and middle-clicks to open in a new tab
+            let app_for_create = app_handle.clone();
+            wv.connect_create(move |_wv, navigation_action| {
+                use webkit2gtk::URIRequestExt;
+                if let Some(req) = navigation_action.request() {
+                    if let Some(uri) = req.uri() {
+                        let url_str = uri.to_string();
+                        if !url_str.is_empty() {
+                            if let Some(overlay) = app_for_create.get_webview_window("overlay") {
+                                let _ = overlay.emit("open-url-in-new-tab", url_str);
+                            }
+                        }
+                    }
+                }
+                None
             });
         });
     }
+
+    set_active_tab_id(Some(tab_id.clone()));
 
     // Hide overlay window so website occupies 100% of the client viewport
     hide_overlay_window(&app);
@@ -498,19 +820,40 @@ pub fn open_tab(app: AppHandle, url: String, tab_id: Option<String>) -> Result<S
 
 #[tauri::command]
 pub fn close_tab(app: AppHandle, tab_id: String) -> Result<(), String> {
+    if let Ok(mut guard) = ACTIVE_TAB_ID.lock() {
+        if guard.as_deref() == Some(tab_id.as_str()) {
+            *guard = None;
+        }
+    }
     if let Some(wv) = app.get_webview(&tab_id) {
         wv.close().map_err(|e| e.to_string())?;
+    }
+    let has_other_tabs = app
+        .webviews()
+        .keys()
+        .any(|k| k.starts_with("tab-") && k != &tab_id);
+    if !has_other_tabs {
+        update_main_window_title(&app, None);
     }
     Ok(())
 }
 
 #[tauri::command]
 pub fn switch_tab(app: AppHandle, tab_id: String) -> Result<(), String> {
+    set_active_tab_id(Some(tab_id.clone()));
     for (label, wv) in app.webviews() {
         if label.starts_with("tab-") {
             if label == tab_id {
                 let _ = wv.show();
                 let _ = wv.set_focus();
+                #[cfg(target_os = "linux")]
+                {
+                    let app_clone = app.clone();
+                    let _ = wv.with_webview(move |platform_webview| {
+                        let title = platform_webview.inner().title().map(|t| t.to_string());
+                        update_main_window_title(&app_clone, title.as_deref());
+                    });
+                }
             } else {
                 let _ = wv.hide();
             }
@@ -527,49 +870,27 @@ pub fn navigate_tab(app: AppHandle, tab_id: String, url: String) -> Result<(), S
         Url::parse(&url).map_err(|e| e.to_string())?
     };
 
-    let target_wv = app.get_webview(&tab_id).or_else(|| {
-        app.webviews().into_iter().find(|(k, _)| k.starts_with("tab-")).map(|(_, v)| v)
-    });
-
-    if let Some(wv) = target_wv {
+    if let Some(wv) = app.get_webview(&tab_id) {
+        set_active_tab_id(Some(tab_id));
         wv.navigate(parsed_url)
             .map_err(|e| e.to_string())?;
+        hide_overlay_window(&app);
     } else {
-        // Fallback: if webview was not created yet, open it
-        let _ = open_tab(app.clone(), url, Some(tab_id));
+        // New empty tab has no webview yet: create a dedicated child webview for this tab_id
+        open_tab(app.clone(), url, Some(tab_id))?;
     }
-    hide_overlay_window(&app);
     Ok(())
 }
 
 #[tauri::command]
 pub fn reload_tab(app: AppHandle, tab_id: Option<String>, bypass_cache: bool) -> Result<(), String> {
-    let target_wv = if let Some(ref id) = tab_id {
-        app.get_webview(id).or_else(|| {
-            app.webviews().into_iter().find(|(k, _)| k.starts_with("tab-")).map(|(_, v)| v)
-        })
-    } else {
-        app.webviews().into_iter().find(|(k, _)| k.starts_with("tab-")).map(|(_, v)| v)
-    };
+    reload_active_tab_internal(&app, tab_id.as_deref(), bypass_cache);
+    Ok(())
+}
 
-    if let Some(wv) = target_wv {
-        #[cfg(target_os = "linux")]
-        {
-            use webkit2gtk::WebViewExt;
-            let _ = wv.with_webview(move |platform_webview| {
-                let inner = platform_webview.inner();
-                if bypass_cache {
-                    inner.reload_bypass_cache();
-                } else {
-                    inner.reload();
-                }
-            });
-        }
-        #[cfg(not(target_os = "linux"))]
-        {
-            let _ = wv.eval("window.location.reload()");
-        }
-    }
+#[tauri::command]
+pub fn zoom_tab(app: AppHandle, tab_id: Option<String>, action: String) -> Result<(), String> {
+    zoom_active_tab(&app, tab_id.as_deref(), &action);
     Ok(())
 }
 
