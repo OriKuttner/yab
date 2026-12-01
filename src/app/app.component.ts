@@ -116,6 +116,14 @@ export class AppComponent {
           );
         }
       });
+      listen<{ tabId: string; favicon: string }>("tab-favicon-changed", (event) => {
+        const { tabId, favicon } = event.payload || {};
+        if (tabId && favicon) {
+          this.tabs.update((tabs) =>
+            tabs.map((tab) => (tab.id === tabId ? { ...tab, favicon } : tab))
+          );
+        }
+      });
       listen("clear-browsing-data-request", () => this.clearBrowsingData());
     } catch (e) {
       console.warn("Failed to register Tauri event listeners:", e);
@@ -389,7 +397,7 @@ export class AppComponent {
       this.tabs.update((tabs) =>
         tabs.map((tab) =>
           tab.id === currentActive.id
-            ? { ...tab, url: target, title: target, isLoading: true }
+            ? { ...tab, url: target, title: target, favicon: undefined, isLoading: true }
             : tab
         )
       );

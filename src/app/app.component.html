@@ -122,7 +122,13 @@
         <div class="tab-status-indicator" *ngIf="tab.isLoading">
           <div class="spinner"></div>
         </div>
-        <div class="tab-icon" *ngIf="!tab.isLoading">
+        <img
+          *ngIf="!tab.isLoading && tab.favicon"
+          [src]="tab.favicon"
+          class="tab-favicon"
+          alt=""
+        />
+        <div class="tab-icon" *ngIf="!tab.isLoading && !tab.favicon">
           <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
             <circle cx="12" cy="12" r="10"/>
             <line x1="2" y1="12" x2="22" y2="12"/>

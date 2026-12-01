@@ -1,6 +1,6 @@
 use std::collections::HashSet;
 use std::process::Command;
-use std::sync::atomic::{AtomicU8, AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, AtomicUsize, Ordering};
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter, Manager, WebviewBuilder, WebviewUrl};
@@ -10,6 +10,8 @@ static TAB_COUNTER: AtomicUsize = AtomicUsize::new(1);
 static ALLOWED_INSECURE_HOSTS: Mutex<Option<HashSet<String>>> = Mutex::new(None);
 static LAST_HIDE_TIME: Mutex<Option<Instant>> = Mutex::new(None);
 static ACTIVE_TAB_ID: Mutex<Option<String>> = Mutex::new(None);
+#[cfg(target_os = "linux")]
+static FAVICON_DB_INIT: AtomicBool = AtomicBool::new(false);
 
 pub const OVERLAY_MODE_HIDDEN: u8 = 0;
 pub const OVERLAY_MODE_URL_BAR: u8 = 1;
@@ -40,6 +42,46 @@ pub fn update_main_window_title(app: &AppHandle, page_title: Option<&str>) {
             None => "Vector Browser".to_string(),
         };
         let _ = main.set_title(&title);
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn extract_favicon_from_webview(
+    webview: &webkit2gtk::WebView,
+) -> Option<(gdk::gdk_pixbuf::Pixbuf, String)> {
+    let surface = webview.favicon()?;
+    let img = gdk::cairo::ImageSurface::try_from(surface).ok()?;
+    let w = img.width();
+    let h = img.height();
+    if w <= 0 || h <= 0 {
+        return None;
+    }
+    let pixbuf = gdk::pixbuf_get_from_surface(&img, 0, 0, w, h)?;
+    let png_bytes = pixbuf.save_to_bufferv("png", &[]).ok()?;
+    let b64 = glib::base64_encode(&png_bytes);
+    let data_url = format!("data:image/png;base64,{}", b64);
+    Some((pixbuf, data_url))
+}
+
+#[cfg(target_os = "linux")]
+pub fn update_main_window_icon(app: &AppHandle, pixbuf: Option<&gdk::gdk_pixbuf::Pixbuf>) {
+    use gdk::gdk_pixbuf::prelude::PixbufLoaderExt;
+    use gtk::prelude::GtkWindowExt;
+
+    if let Some(main) = app.get_window("main") {
+        if let Ok(main_gtk) = main.gtk_window() {
+            if let Some(pb) = pixbuf {
+                main_gtk.set_icon(Some(pb));
+            } else {
+                static DEFAULT_ICON_BYTES: &[u8] = include_bytes!("../icons/128x128.png");
+                let loader = gdk::gdk_pixbuf::PixbufLoader::new();
+                if loader.write(DEFAULT_ICON_BYTES).is_ok() && loader.close().is_ok() {
+                    if let Some(default_pb) = loader.pixbuf() {
+                        main_gtk.set_icon(Some(&default_pb));
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -624,10 +666,26 @@ pub fn open_tab(app: AppHandle, url: String, tab_id: Option<String>) -> Result<S
             is_loading: bool,
         }
 
+        #[derive(serde::Serialize, Clone)]
+        #[serde(rename_all = "camelCase")]
+        struct TabFaviconPayload {
+            tab_id: String,
+            favicon: String,
+        }
+
         let app_handle = app.clone();
         let tab_id_for_wv = tab_id.clone();
         let _ = tab_webview.with_webview(move |platform_webview| {
+            use webkit2gtk::WebContextExt;
+
             let wv = platform_webview.inner();
+
+            // Enable WebKitGTK's built-in FaviconDatabase once per WebContext
+            if !FAVICON_DB_INIT.swap(true, Ordering::SeqCst) {
+                if let Some(ctx) = wv.context() {
+                    ctx.set_favicon_database_directory(None);
+                }
+            }
 
             // Enforce LTR text direction so the vertical scrollbar stays strictly on the right side
             wv.set_direction(gtk::TextDirection::Ltr);
@@ -640,6 +698,26 @@ pub fn open_tab(app: AppHandle, url: String, tab_id: Option<String>) -> Result<S
             }
             wv.connect_load_failed_with_tls_errors(|_wv, _failing_uri, _certificate, _errors| {
                 true
+            });
+
+            // Sync webpage favicon to both the Angular tab drawer and the OS window icon
+            let app_for_favicon = app_handle.clone();
+            let id_for_favicon = tab_id_for_wv.clone();
+            wv.connect_favicon_notify(move |webview| {
+                if let Some((pixbuf, data_url)) = extract_favicon_from_webview(webview) {
+                    if is_active_tab(&id_for_favicon) {
+                        update_main_window_icon(&app_for_favicon, Some(&pixbuf));
+                    }
+                    if let Some(overlay) = app_for_favicon.get_webview_window("overlay") {
+                        let _ = overlay.emit(
+                            "tab-favicon-changed",
+                            TabFaviconPayload {
+                                tab_id: id_for_favicon.clone(),
+                                favicon: data_url,
+                            },
+                        );
+                    }
+                }
             });
 
             // Sync real webpage <title> to the tab list in Angular and the OS window title
@@ -811,6 +889,8 @@ pub fn open_tab(app: AppHandle, url: String, tab_id: Option<String>) -> Result<S
     }
 
     set_active_tab_id(Some(tab_id.clone()));
+    #[cfg(target_os = "linux")]
+    update_main_window_icon(&app, None);
 
     // Hide overlay window so website occupies 100% of the client viewport
     hide_overlay_window(&app);
@@ -834,6 +914,8 @@ pub fn close_tab(app: AppHandle, tab_id: String) -> Result<(), String> {
         .any(|k| k.starts_with("tab-") && k != &tab_id);
     if !has_other_tabs {
         update_main_window_title(&app, None);
+        #[cfg(target_os = "linux")]
+        update_main_window_icon(&app, None);
     }
     Ok(())
 }
@@ -850,8 +932,11 @@ pub fn switch_tab(app: AppHandle, tab_id: String) -> Result<(), String> {
                 {
                     let app_clone = app.clone();
                     let _ = wv.with_webview(move |platform_webview| {
-                        let title = platform_webview.inner().title().map(|t| t.to_string());
+                        let inner = platform_webview.inner();
+                        let title = inner.title().map(|t| t.to_string());
                         update_main_window_title(&app_clone, title.as_deref());
+                        let icon = extract_favicon_from_webview(&inner).map(|(pb, _)| pb);
+                        update_main_window_icon(&app_clone, icon.as_ref());
                     });
                 }
             } else {
