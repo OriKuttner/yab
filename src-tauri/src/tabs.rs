@@ -2164,13 +2164,6 @@ pub fn open_tab(app: AppHandle, url: String, tab_id: Option<String>) -> Result<S
 
                         #[derive(serde::Serialize, Clone)]
                         #[serde(rename_all = "camelCase")]
-                        struct DownloadProgressPayload {
-                            id: String,
-                            progress: f64,
-                        }
-
-                        #[derive(serde::Serialize, Clone)]
-                        #[serde(rename_all = "camelCase")]
                         struct DownloadFinishedPayload {
                             id: String,
                             path: String,

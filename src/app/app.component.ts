@@ -342,28 +342,36 @@ export class AppComponent {
     if (
       !this.hasActiveWebpage() ||
       this.isDrawerOpen() ||
-      this.isInputFocused() ||
-      this.hasFloatingPanel()
+      this.isInputFocused()
     ) {
       return;
     }
     this.autoHideTimeout = setTimeout(() => {
+      this.autoHideTimeout = null;
       if (
         this.hasActiveWebpage() &&
         !this.isDrawerOpen() &&
-        !this.isInputFocused() &&
-        !this.hasFloatingPanel()
+        !this.isInputFocused()
       ) {
-        this.closeDrawerAndHide();
+        if (this.hasFloatingPanel()) {
+          // Keep the overlay visible for the floating panel (e.g. Find bar),
+          // but hide the URL bar itself and resize the overlay height after the CSS transition.
+          this.isHoveringTop.set(false);
+          this.cdr.detectChanges();
+          setTimeout(() => this.syncOverlayDropdownHeight(), 220);
+        } else {
+          this.closeDrawerAndHide();
+        }
       }
     }, delayMs);
   }
 
   private handleNativeTopHover() {
     this.isHoveringTop.set(true);
-    if (!this.isInputFocused() && !this.hasFloatingPanel()) {
+    if (!this.isInputFocused()) {
       this.scheduleAutoHide(this.AUTO_HIDE_DELAY_MS);
-    } else if (this.hasFloatingPanel()) {
+    }
+    if (this.hasFloatingPanel()) {
       this.syncOverlayDropdownHeight();
     }
   }
@@ -374,9 +382,7 @@ export class AppComponent {
     this.clearSuggestions();
     const input = document.getElementById("url-input") as HTMLInputElement;
     if (input) input.blur();
-    if (!this.hasFloatingPanel()) {
-      this.scheduleAutoHide(this.AUTO_HIDE_DELAY_MS);
-    }
+    this.scheduleAutoHide(this.AUTO_HIDE_DELAY_MS);
   }
 
   private openDrawerFromShortcut() {
@@ -814,6 +820,9 @@ export class AppComponent {
     this.clearSuggestions();
     this.isMenuOpen.set(false);
     this.isFindBarOpen.set(true);
+    if (this.isHoveringTop() && !this.isInputFocused()) {
+      this.scheduleAutoHide(this.AUTO_HIDE_DELAY_MS);
+    }
     this.cdr.detectChanges();
 
     try {
@@ -1060,7 +1069,8 @@ export class AppComponent {
       this.isHoveringTop.set(true);
       if (this.hasFloatingPanel()) {
         this.syncOverlayDropdownHeight();
-      } else if (
+      }
+      if (
         this.hasActiveWebpage() &&
         !this.isDrawerOpen() &&
         !this.isInputFocused() &&
@@ -1073,7 +1083,6 @@ export class AppComponent {
         this.hasActiveWebpage() &&
         !this.isDrawerOpen() &&
         !this.isInputFocused() &&
-        !this.hasFloatingPanel() &&
         !this.autoHideTimeout
       ) {
         this.scheduleAutoHide(this.AUTO_HIDE_DELAY_MS);
