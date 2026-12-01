@@ -87,6 +87,7 @@ export class AppComponent {
   isInputFocused = signal<boolean>(false);
   isAiModeActive = signal<boolean>(false);
   isMenuOpen = signal<boolean>(false);
+  isDownloadsOpen = signal<boolean>(false);
   zoomPercent = signal<number>(100);
 
   // Find in Page state
@@ -205,17 +206,13 @@ export class AppComponent {
 
         await this.createTab(url);
       });
-      listen<{ id: string; filename: string; path: string }>("download-started", async (event) => {
+      listen<{ id: string; filename: string; path: string }>("download-started", (event) => {
         const { id, filename, path } = event.payload || {};
         if (!id) return;
         this.downloads.update((list) => [
           { id, filename, path, progress: 0, status: "downloading" },
-          ...list.slice(0, 4),
+          ...list.slice(0, 19),
         ]);
-        try {
-          const { invoke } = await import("@tauri-apps/api/core");
-          await invoke("show_overlay", { mode: "bar" });
-        } catch {}
       });
       listen<{ id: string; progress: number }>("download-progress", (event) => {
         const { id, progress } = event.payload || {};
@@ -1308,6 +1305,7 @@ export class AppComponent {
   }
 
   async openDownloadedFile(path: string) {
+    await this.closeDownloadsManager();
     try {
       const { invoke } = await import("@tauri-apps/api/core");
       await invoke("open_downloaded_file", { path });
@@ -1317,6 +1315,7 @@ export class AppComponent {
   }
 
   async showDownloadInFolder(path: string) {
+    await this.closeDownloadsManager();
     try {
       const { invoke } = await import("@tauri-apps/api/core");
       await invoke("show_in_folder", { path });
@@ -1327,6 +1326,20 @@ export class AppComponent {
 
   dismissDownload(id: string) {
     this.downloads.update((list) => list.filter((d) => d.id !== id));
+  }
+
+  async openDownloadsManager() {
+    this.isMenuOpen.set(false);
+    this.isDownloadsOpen.set(true);
+    try {
+      const { invoke } = await import("@tauri-apps/api/core");
+      await invoke("show_overlay", { mode: "full" });
+    } catch {}
+  }
+
+  async closeDownloadsManager() {
+    this.isDownloadsOpen.set(false);
+    await this.closeDrawerAndHide();
   }
 
   async reloadCurrentTab(bypassCache: boolean = false) {

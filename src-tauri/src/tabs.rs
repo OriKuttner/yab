@@ -2145,10 +2145,11 @@ pub fn open_tab(app: AppHandle, url: String, tab_id: Option<String>) -> Result<S
             }
 
             // Handle all WebKitGTK downloads (including <a download>, Content-Disposition, and Save Image As)
-            static DOWNLOAD_HOOKED: std::sync::Once = std::sync::Once::new();
             let app_for_dl = app_handle.clone();
             if let Some(ctx) = WebViewExt::context(&wv) {
-                DOWNLOAD_HOOKED.call_once(|| {
+                let already_hooked = unsafe { ctx.data::<bool>("yab-dl-hooked").is_some() };
+                if !already_hooked {
+                    unsafe { ctx.set_data("yab-dl-hooked", true); }
                     ctx.connect_download_started(move |_ctx, download| {
                         use gtk::prelude::*;
                         use webkit2gtk::URIRequestExt;
@@ -2182,15 +2183,19 @@ pub fn open_tab(app: AppHandle, url: String, tab_id: Option<String>) -> Result<S
                             error: String,
                         }
 
-                        let suggested = download
+                        let download_url = download
                             .request()
                             .and_then(|r| r.uri())
-                            .and_then(|u| {
-                                let s = u.to_string();
-                                s.split('?').next().and_then(|p| p.rsplit('/').next()).map(|f| f.to_string())
-                            })
+                            .map(|u| u.to_string())
+                            .unwrap_or_default();
+
+                        let suggested = download_url
+                            .split('?')
+                            .next()
+                            .and_then(|p| p.rsplit('/').next())
                             .filter(|s| !s.is_empty())
-                            .unwrap_or_else(|| "download".to_string());
+                            .unwrap_or("download")
+                            .to_string();
 
                         let dialog = gtk::FileChooserDialog::with_buttons(
                             Some("Save File"),
@@ -2212,93 +2217,81 @@ pub fn open_tab(app: AppHandle, url: String, tab_id: Option<String>) -> Result<S
                         unsafe {
                             dialog.destroy();
                         }
+
+                        // Always silence WebKitGTK's own download; we handle the actual download in Rust
+                        download.set_destination("file:///dev/null");
+
                         if let Some(path) = chosen {
-                            let path_str = path.to_string_lossy().to_string();
-                            let filename = path
-                                .file_name()
-                                .and_then(|n| n.to_str())
-                                .unwrap_or(&suggested)
-                                .to_string();
-                            let dl_id = format!(
-                                "dl-{}",
-                                std::time::SystemTime::now()
-                                    .duration_since(std::time::UNIX_EPOCH)
-                                    .map(|d| d.as_millis())
-                                    .unwrap_or(0)
-                            );
-                            let dest_uri = format!("file://{}", path_str);
-                            download.set_allow_overwrite(true);
-                            download.set_destination(&dest_uri);
-
-                            if let Some(overlay) = app_for_dl.get_webview_window("overlay") {
-                                let _ = overlay.emit(
-                                    "download-started",
-                                    DownloadStartedPayload {
-                                        id: dl_id.clone(),
-                                        filename,
-                                        path: path_str.clone(),
-                                    },
+                            if !download_url.is_empty() {
+                                let path_str = path.to_string_lossy().to_string();
+                                let filename = path
+                                    .file_name()
+                                    .and_then(|n| n.to_str())
+                                    .unwrap_or(&suggested)
+                                    .to_string();
+                                let dl_id = format!(
+                                    "dl-{}",
+                                    std::time::SystemTime::now()
+                                        .duration_since(std::time::UNIX_EPOCH)
+                                        .map(|d| d.as_millis())
+                                        .unwrap_or(0)
                                 );
-                            }
 
-                            let app_prog = app_for_dl.clone();
-                            let id_prog = dl_id.clone();
-                            download.connect_estimated_progress_notify(move |dl| {
-                                if let Some(overlay) = app_prog.get_webview_window("overlay") {
+                                if let Some(overlay) = app_for_dl.get_webview_window("overlay") {
                                     let _ = overlay.emit(
-                                        "download-progress",
-                                        DownloadProgressPayload {
-                                            id: id_prog.clone(),
-                                            progress: dl.estimated_progress(),
+                                        "download-started",
+                                        DownloadStartedPayload {
+                                            id: dl_id.clone(),
+                                            filename,
+                                            path: path_str.clone(),
                                         },
                                     );
                                 }
-                            });
 
-                            let app_fin = app_for_dl.clone();
-                            let id_fin = dl_id.clone();
-                            let path_fin = path_str.clone();
-                            download.connect_finished(move |dl| {
-                                eprintln!("[YAB] download finished: actual={:?}, chosen={}", dl.destination(), path_fin);
-                                if let Some(actual_uri) = dl.destination() {
-                                    let actual_str = actual_uri.to_string();
-                                    let actual_path = actual_str.strip_prefix("file://").unwrap_or(&actual_str);
-                                    if actual_path != path_fin && std::path::Path::new(actual_path).exists() {
-                                        if std::fs::rename(actual_path, &path_fin).is_err() {
-                                            let _ = std::fs::copy(actual_path, &path_fin);
-                                            let _ = std::fs::remove_file(actual_path);
+                                let app_dl = app_for_dl.clone();
+                                tauri::async_runtime::spawn(async move {
+                                    let result: Result<(), String> = async {
+                                        let resp = reqwest::Client::new()
+                                            .get(&download_url)
+                                            .send()
+                                            .await
+                                            .map_err(|e| e.to_string())?;
+                                        if !resp.status().is_success() {
+                                            return Err(format!("HTTP {}", resp.status()));
+                                        }
+                                        let bytes = resp.bytes().await.map_err(|e| e.to_string())?;
+                                        std::fs::write(&path, &bytes).map_err(|e| e.to_string())?;
+                                        Ok(())
+                                    }
+                                    .await;
+
+                                    if let Some(overlay) = app_dl.get_webview_window("overlay") {
+                                        match result {
+                                            Ok(()) => {
+                                                let _ = overlay.emit(
+                                                    "download-finished",
+                                                    DownloadFinishedPayload {
+                                                        id: dl_id,
+                                                        path: path_str,
+                                                    },
+                                                );
+                                            }
+                                            Err(err) => {
+                                                let _ = overlay.emit(
+                                                    "download-failed",
+                                                    DownloadFailedPayload {
+                                                        id: dl_id,
+                                                        error: err,
+                                                    },
+                                                );
+                                            }
                                         }
                                     }
-                                }
-                                if let Some(overlay) = app_fin.get_webview_window("overlay") {
-                                    let _ = overlay.emit(
-                                        "download-finished",
-                                        DownloadFinishedPayload {
-                                            id: id_fin.clone(),
-                                            path: path_fin.clone(),
-                                        },
-                                    );
-                                }
-                            });
-
-                            let app_fail = app_for_dl.clone();
-                            let id_fail = dl_id;
-                            download.connect_failed(move |_dl, err| {
-                                if let Some(overlay) = app_fail.get_webview_window("overlay") {
-                                    let _ = overlay.emit(
-                                        "download-failed",
-                                        DownloadFailedPayload {
-                                            id: id_fail.clone(),
-                                            error: err.message().to_string(),
-                                        },
-                                    );
-                                }
-                            });
-                        } else {
-                            download.set_destination("file:///dev/null");
+                                });
+                            }
                         }
                     });
-                });
+                }
             }
 
             // Intercept target="_blank" / new window actions via decide_policy
@@ -2712,13 +2705,28 @@ pub fn open_downloaded_file(path: String) -> Result<(), String> {
 
 #[tauri::command]
 pub fn show_in_folder(path: String) -> Result<(), String> {
-    let target = std::path::Path::new(&path)
-        .parent()
-        .map(|p| p.to_string_lossy().to_string())
-        .unwrap_or(path);
-    std::process::Command::new("xdg-open")
-        .arg(&target)
+    let file_uri = format!("file://{}", path);
+    let dbus_ok = std::process::Command::new("dbus-send")
+        .args([
+            "--session",
+            "--dest=org.freedesktop.FileManager1",
+            "--type=method_call",
+            "/org/freedesktop/FileManager1",
+            "org.freedesktop.FileManager1.ShowItems",
+            &format!("array:string:{}", file_uri),
+            "string:",
+        ])
         .spawn()
-        .map_err(|e| e.to_string())?;
+        .is_ok();
+    if !dbus_ok {
+        let target = std::path::Path::new(&path)
+            .parent()
+            .map(|p| p.to_string_lossy().to_string())
+            .unwrap_or(path);
+        std::process::Command::new("xdg-open")
+            .arg(&target)
+            .spawn()
+            .map_err(|e| e.to_string())?;
+    }
     Ok(())
 }

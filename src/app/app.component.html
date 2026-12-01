@@ -199,6 +199,10 @@
             <span class="menu-item-label">Reopen Closed Tab</span>
             <span class="menu-item-shortcut">Ctrl+Alt+T</span>
           </button>
+          <button class="menu-item" (click)="openDownloadsManager()">
+            <span class="menu-item-label">Downloads</span>
+            <span class="menu-item-shortcut">{{ downloads().length > 0 ? downloads().length : '' }}</span>
+          </button>
 
           <div class="menu-divider"></div>
 
@@ -584,30 +588,40 @@
       </div>
     </div>
 
-    @if (downloads().length > 0) {
-      <div style="position: fixed; bottom: 16px; right: 16px; z-index: 9999; display: flex; flex-direction: column; gap: 8px; max-width: 340px; pointer-events: auto;">
-        @for (dl of downloads(); track dl.id) {
-          <div style="background: rgba(24, 24, 27, 0.94); color: #f4f4f5; border: 1px solid rgba(255,255,255,0.12); border-radius: 10px; padding: 10px 12px; box-shadow: 0 8px 24px rgba(0,0,0,0.35); font-size: 13px; backdrop-filter: blur(10px);">
-            <div style="display: flex; align-items: center; justify-content: space-between; gap: 8px;">
-              <span style="font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;" [title]="dl.path">{{ dl.filename }}</span>
-              <button (click)="dismissDownload(dl.id)" style="background: none; border: none; color: #a1a1aa; cursor: pointer; font-size: 15px; line-height: 1; padding: 0 2px;">×</button>
-            </div>
-            @if (dl.status === 'downloading') {
-              <div style="margin-top: 6px; height: 4px; background: rgba(255,255,255,0.12); border-radius: 2px; overflow: hidden;">
-                <div style="height: 100%; background: #3b82f6; transition: width 0.15s;" [style.width.%]="dl.progress"></div>
-              </div>
-              <div style="margin-top: 4px; font-size: 11px; color: #a1a1aa;">Downloading... {{ dl.progress }}%</div>
-            } @else if (dl.status === 'completed') {
-              <div style="margin-top: 6px; display: flex; gap: 8px; align-items: center;">
-                <span style="font-size: 11px; color: #4ade80;">Completed</span>
-                <button (click)="openDownloadedFile(dl.path)" style="margin-left: auto; background: rgba(255,255,255,0.1); border: none; color: #f4f4f5; border-radius: 5px; padding: 3px 8px; font-size: 11px; cursor: pointer;">Open</button>
-                <button (click)="showDownloadInFolder(dl.path)" style="background: rgba(255,255,255,0.1); border: none; color: #f4f4f5; border-radius: 5px; padding: 3px 8px; font-size: 11px; cursor: pointer;">Folder</button>
-              </div>
+    @if (isDownloadsOpen()) {
+      <div (click)="closeDownloadsManager()" style="position: fixed; inset: 0; z-index: 9999; background: rgba(0,0,0,0.45); display: flex; align-items: center; justify-content: center; backdrop-filter: blur(4px);">
+        <div (click)="$event.stopPropagation()" style="width: 480px; max-width: 90vw; max-height: 75vh; background: #18181b; color: #f4f4f5; border: 1px solid rgba(255,255,255,0.12); border-radius: 12px; box-shadow: 0 16px 40px rgba(0,0,0,0.5); display: flex; flex-direction: column; overflow: hidden;">
+          <div style="display: flex; align-items: center; justify-content: space-between; padding: 14px 18px; border-bottom: 1px solid rgba(255,255,255,0.1);">
+            <span style="font-size: 15px; font-weight: 600;">Downloads</span>
+            <button (click)="closeDownloadsManager()" style="background: none; border: none; color: #a1a1aa; cursor: pointer; font-size: 18px; line-height: 1;">×</button>
+          </div>
+          <div style="padding: 12px 16px; overflow-y: auto; display: flex; flex-direction: column; gap: 10px;">
+            @if (downloads().length === 0) {
+              <div style="text-align: center; padding: 28px 0; color: #a1a1aa; font-size: 13px;">No recent downloads</div>
             } @else {
-              <div style="margin-top: 4px; font-size: 11px; color: #f87171;">Failed: {{ dl.error || 'Unknown error' }}</div>
+              @for (dl of downloads(); track dl.id) {
+                <div style="background: rgba(255,255,255,0.04); border: 1px solid rgba(255,255,255,0.08); border-radius: 8px; padding: 10px 12px;">
+                  <div style="display: flex; align-items: center; justify-content: space-between; gap: 8px;">
+                    <span style="font-weight: 500; font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;" [title]="dl.path">{{ dl.filename }}</span>
+                    <button (click)="dismissDownload(dl.id)" style="background: none; border: none; color: #a1a1aa; cursor: pointer; font-size: 15px; line-height: 1;">×</button>
+                  </div>
+                  <div style="font-size: 11px; color: #71717a; margin-top: 2px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;">{{ dl.path }}</div>
+                  @if (dl.status === 'downloading') {
+                    <div style="margin-top: 6px; font-size: 11px; color: #60a5fa;">Downloading...</div>
+                  } @else if (dl.status === 'completed') {
+                    <div style="margin-top: 8px; display: flex; gap: 8px; align-items: center;">
+                      <span style="font-size: 11px; color: #4ade80;">Completed</span>
+                      <button (click)="openDownloadedFile(dl.path)" style="margin-left: auto; background: rgba(255,255,255,0.1); border: none; color: #f4f4f5; border-radius: 5px; padding: 4px 10px; font-size: 12px; cursor: pointer;">Open</button>
+                      <button (click)="showDownloadInFolder(dl.path)" style="background: rgba(255,255,255,0.1); border: none; color: #f4f4f5; border-radius: 5px; padding: 4px 10px; font-size: 12px; cursor: pointer;">Show in Folder</button>
+                    </div>
+                  } @else {
+                    <div style="margin-top: 4px; font-size: 11px; color: #f87171;">Failed: {{ dl.error || 'Unknown error' }}</div>
+                  }
+                </div>
+              }
             }
           </div>
-        }
+        </div>
       </div>
     }
 
