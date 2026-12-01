@@ -624,6 +624,14 @@ pub fn handle_gtk_key_press(app: &AppHandle, event: &gdk::EventKey) -> glib::Pro
         return glib::Propagation::Stop;
     }
 
+    // Ctrl + H => Open History
+    if is_ctrl && !is_shift && !is_alt && matches(&[keys::h, keys::H], &[43]) {
+        if let Some(overlay) = app.get_webview_window("overlay") {
+            let _ = overlay.emit("open-history", ());
+        }
+        return glib::Propagation::Stop;
+    }
+
     // Ctrl + W => Close active tab
     if is_ctrl && !is_shift && !is_alt && matches(&[keys::w, keys::W], &[25]) {
         if let Some(overlay) = app.get_webview_window("overlay") {

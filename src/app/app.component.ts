@@ -12,6 +12,7 @@ import {
   BookmarksModalComponent,
 } from "./bookmarks/bookmarks-modal.component";
 import { CertInfo, CertModalComponent } from "./security/cert-modal.component";
+import { HistoryEntry, HistoryModalComponent } from "./history/history-modal.component";
 
 export interface Tab {
   id: string;
@@ -80,7 +81,14 @@ export interface DownloadItem {
 @Component({
   selector: "app-root",
   standalone: true,
-  imports: [CommonModule, FormsModule, SettingsModalComponent, BookmarksModalComponent, CertModalComponent],
+  imports: [
+    CommonModule,
+    FormsModule,
+    SettingsModalComponent,
+    BookmarksModalComponent,
+    CertModalComponent,
+    HistoryModalComponent,
+  ],
   templateUrl: "./app.component.html",
   styleUrl: "./app.component.css",
 })
@@ -124,6 +132,10 @@ export class AppComponent {
     }
     return "none";
   });
+
+  // History modal state
+  isHistoryOpen = signal<boolean>(false);
+  historyEntries = signal<HistoryEntry[]>([]);
 
   // UI state
   urlInputValue = signal<string>("");
@@ -212,6 +224,7 @@ export class AppComponent {
       listen("open-bookmarks", () => this.openBookmarks());
       listen("toggle-bookmark", () => this.toggleBookmarkCurrentTab());
       listen("open-settings", () => this.openSettings());
+      listen("open-history", () => this.openHistory());
       listen("close-active-tab", () => {
         const currentId = this.activeTabId();
         if (currentId) {
@@ -394,7 +407,8 @@ export class AppComponent {
       this.isInputFocused() ||
       this.isSettingsOpen() ||
       this.isBookmarksOpen() ||
-      !!this.certModalInfo()
+      !!this.certModalInfo() ||
+      this.isHistoryOpen()
     ) {
       return;
     }
@@ -406,7 +420,8 @@ export class AppComponent {
         !this.isInputFocused() &&
         !this.isSettingsOpen() &&
         !this.isBookmarksOpen() &&
-        !this.certModalInfo()
+        !this.certModalInfo() &&
+        !this.isHistoryOpen()
       ) {
         if (this.hasFloatingPanel()) {
           // Keep the overlay visible for the floating panel (e.g. Find bar),
@@ -500,6 +515,13 @@ export class AppComponent {
     if (ctrl && !shift && !alt && code === "Comma") {
       event.preventDefault();
       this.openSettings();
+      return;
+    }
+
+    // Ctrl+H -> Open History
+    if (ctrl && !shift && !alt && code === "KeyH") {
+      event.preventDefault();
+      this.openHistory();
       return;
     }
 
@@ -1131,7 +1153,8 @@ export class AppComponent {
         !this.hasFloatingPanel() &&
         !this.isSettingsOpen() &&
         !this.isBookmarksOpen() &&
-        !this.certModalInfo()
+        !this.certModalInfo() &&
+        !this.isHistoryOpen()
       ) {
         try {
           const { invoke } = await import("@tauri-apps/api/core");
@@ -1861,5 +1884,69 @@ export class AppComponent {
     this.certModalInfo.set(null);
     this.cdr.detectChanges();
     await this.closeDrawerAndHide();
+  }
+
+  // --- History ---
+  async loadHistory(query: string = "") {
+    try {
+      const { invoke } = await import("@tauri-apps/api/core");
+      const entries = await invoke<HistoryEntry[]>("get_history", { query, limit: 250 });
+      this.historyEntries.set(entries || []);
+      this.cdr.detectChanges();
+    } catch (e) {
+      console.warn("Failed to load history:", e);
+    }
+  }
+
+  async openHistory() {
+    this.clearAutoHideTimer();
+    this.isMenuOpen.set(false);
+    this.isDrawerOpen.set(false);
+    await this.loadHistory("");
+    this.isHistoryOpen.set(true);
+    this.cdr.detectChanges();
+    try {
+      const { invoke } = await import("@tauri-apps/api/core");
+      await invoke("show_overlay", { mode: "full" });
+    } catch (_e) {}
+  }
+
+  async closeHistory() {
+    this.isHistoryOpen.set(false);
+    this.cdr.detectChanges();
+    await this.closeDrawerAndHide();
+  }
+
+  async openHistoryUrl(url: string, newTab: boolean) {
+    this.isHistoryOpen.set(false);
+    this.cdr.detectChanges();
+    if (newTab || !this.activeTab()) {
+      await this.createTab(url);
+      await this.closeDrawerAndHide();
+    } else {
+      await this.executeNavigation(url);
+    }
+  }
+
+  async deleteHistoryEntry(id: number) {
+    try {
+      const { invoke } = await import("@tauri-apps/api/core");
+      await invoke("delete_history_entry", { id });
+      this.historyEntries.update((list) => list.filter((e) => e.id !== id));
+      this.cdr.detectChanges();
+    } catch (e) {
+      console.error("Failed to delete history entry:", e);
+    }
+  }
+
+  async clearAllHistory() {
+    try {
+      const { invoke } = await import("@tauri-apps/api/core");
+      await invoke("clear_all_history");
+      this.historyEntries.set([]);
+      this.cdr.detectChanges();
+    } catch (e) {
+      console.error("Failed to clear history:", e);
+    }
   }
 }

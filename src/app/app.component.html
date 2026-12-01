@@ -260,6 +260,11 @@
             <span class="menu-item-shortcut">Ctrl+Shift+B</span>
           </button>
 
+          <button class="menu-item" (click)="openHistory()">
+            <span class="menu-item-label">History</span>
+            <span class="menu-item-shortcut">Ctrl+H</span>
+          </button>
+
           <button class="menu-item" (click)="openSettings()">
             <span class="menu-item-label">Settings</span>
             <span class="menu-item-shortcut">Ctrl+,</span>
@@ -689,6 +694,17 @@
       <app-cert-modal
         [cert]="certModalInfo()!"
         (close)="closeCertModal()"
+      />
+    }
+
+    @if (isHistoryOpen()) {
+      <app-history-modal
+        [entries]="historyEntries()"
+        (close)="closeHistory()"
+        (openUrl)="openHistoryUrl($event.url, $event.newTab)"
+        (deleteEntry)="deleteHistoryEntry($event)"
+        (clearAll)="clearAllHistory()"
+        (searchChange)="loadHistory($event)"
       />
     }
 

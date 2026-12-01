@@ -198,7 +198,10 @@ pub fn run() {
             bookmarks::move_bookmark,
             bookmarks::create_bookmark_folder,
             bookmarks::rename_bookmark_folder,
-            bookmarks::delete_bookmark_folder
+            bookmarks::delete_bookmark_folder,
+            history::get_history,
+            history::delete_history_entry,
+            history::clear_all_history
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

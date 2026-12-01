@@ -1,6 +1,6 @@
-use crate::db;
+use crate::db::{self, with_db};
 use rusqlite::params;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use url::Url;
 
@@ -293,3 +293,93 @@ pub async fn get_url_suggestions(query: String) -> Result<Vec<UrlSuggestion>, St
     let ddg_matches = fetch_duckduckgo_suggestions(&trimmed, 6).await;
     Ok(ddg_matches)
 }
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct HistoryEntry {
+    pub id: i64,
+    pub url: String,
+    pub host: String,
+    pub title: String,
+    pub favicon: String,
+    pub visit_count: i64,
+    pub last_visit_at: i64,
+}
+
+#[tauri::command]
+pub fn get_history(query: String, limit: i64) -> Result<Vec<HistoryEntry>, String> {
+    let q = query.trim().to_lowercase();
+    let lim = if limit <= 0 { 200 } else { limit };
+    with_db(|conn| {
+        let mut results = Vec::new();
+        if q.is_empty() {
+            let mut stmt = conn
+                .prepare(
+                    "SELECT id, url, host, title, favicon, visit_count, last_visit_at
+                     FROM history
+                     ORDER BY last_visit_at DESC
+                     LIMIT ?1",
+                )
+                .map_err(|e| e.to_string())?;
+            let rows = stmt
+                .query_map(params![lim], |row| {
+                    Ok(HistoryEntry {
+                        id: row.get(0)?,
+                        url: row.get(1)?,
+                        host: row.get(2)?,
+                        title: row.get(3)?,
+                        favicon: row.get(4)?,
+                        visit_count: row.get(5)?,
+                        last_visit_at: row.get(6)?,
+                    })
+                })
+                .map_err(|e| e.to_string())?;
+            for row in rows {
+                results.push(row.map_err(|e| e.to_string())?);
+            }
+        } else {
+            let pattern = format!("%{}%", q);
+            let mut stmt = conn
+                .prepare(
+                    "SELECT id, url, host, title, favicon, visit_count, last_visit_at
+                     FROM history
+                     WHERE LOWER(title) LIKE ?1 OR LOWER(url) LIKE ?1 OR LOWER(host) LIKE ?1
+                     ORDER BY last_visit_at DESC
+                     LIMIT ?2",
+                )
+                .map_err(|e| e.to_string())?;
+            let rows = stmt
+                .query_map(params![pattern, lim], |row| {
+                    Ok(HistoryEntry {
+                        id: row.get(0)?,
+                        url: row.get(1)?,
+                        host: row.get(2)?,
+                        title: row.get(3)?,
+                        favicon: row.get(4)?,
+                        visit_count: row.get(5)?,
+                        last_visit_at: row.get(6)?,
+                    })
+                })
+                .map_err(|e| e.to_string())?;
+            for row in rows {
+                results.push(row.map_err(|e| e.to_string())?);
+            }
+        }
+        Ok(results)
+    })
+}
+
+#[tauri::command]
+pub fn delete_history_entry(id: i64) -> Result<(), String> {
+    with_db(|conn| {
+        conn.execute("DELETE FROM history WHERE id = ?1", params![id])
+            .map_err(|e| e.to_string())?;
+        Ok(())
+    })
+}
+
+#[tauri::command]
+pub fn clear_all_history() -> Result<(), String> {
+    clear_history();
+    Ok(())
+}
+
