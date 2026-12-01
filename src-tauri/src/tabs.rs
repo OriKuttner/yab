@@ -1999,6 +1999,99 @@ pub fn open_tab(app: AppHandle, url: String, tab_id: Option<String>) -> Result<S
                 });
             }
 
+            // Site Permissions (camera, mic, geolocation, notifications, etc.)
+            let app_for_perm = app_handle.clone();
+            wv.connect_permission_request(move |webview, request| {
+                use webkit2gtk::{PermissionRequestExt, UserMediaPermissionRequestExt};
+                use glib::object::Cast;
+
+                let perm_type = if request.is::<webkit2gtk::GeolocationPermissionRequest>() {
+                    "geolocation"
+                } else if request.is::<webkit2gtk::NotificationPermissionRequest>() {
+                    "notifications"
+                } else if request.is::<webkit2gtk::UserMediaPermissionRequest>() {
+                    if let Some(um) = request.downcast_ref::<webkit2gtk::UserMediaPermissionRequest>() {
+                        if um.is_for_audio_device() && um.is_for_video_device() {
+                            "camera_and_microphone"
+                        } else if um.is_for_video_device() {
+                            "camera"
+                        } else {
+                            "microphone"
+                        }
+                    } else {
+                        "media"
+                    }
+                } else {
+                    "site_permission"
+                };
+
+                let uri = webview.uri().map(|u| u.to_string()).unwrap_or_default();
+                let origin = Url::parse(&uri)
+                    .ok()
+                    .and_then(|u| {
+                        let scheme = u.scheme();
+                        let host = u.host_str()?;
+                        Some(match u.port() {
+                            Some(p) => format!("{}://{}:{}", scheme, host, p),
+                            None => format!("{}://{}", scheme, host),
+                        })
+                    })
+                    .unwrap_or_else(|| uri.clone());
+
+                // Check saved permission in browser.db
+                let saved: Option<String> = crate::db::with_db(|conn| {
+                    let mut stmt = conn
+                        .prepare("SELECT decision FROM site_permissions WHERE origin = ?1 AND permission_type = ?2")
+                        .map_err(|e| e.to_string())?;
+                    let mut rows = stmt.query(rusqlite::params![origin, perm_type]).map_err(|e| e.to_string())?;
+                    if let Some(row) = rows.next().map_err(|e| e.to_string())? {
+                        Ok(Some(row.get::<_, String>(0).map_err(|e| e.to_string())?))
+                    } else {
+                        Ok(None)
+                    }
+                }).unwrap_or(None);
+
+                if let Some(decision) = saved {
+                    if decision == "allow" {
+                        request.allow();
+                    } else {
+                        request.deny();
+                    }
+                    return true;
+                }
+
+                let req_id = format!("perm-{}", std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|d| d.as_nanos())
+                    .unwrap_or(0));
+
+                PENDING_PERMISSIONS.with(|cell| {
+                    cell.borrow_mut().insert(req_id.clone(), (request.clone(), origin.clone(), perm_type.to_string()));
+                });
+
+                if let Some(overlay) = app_for_perm.get_webview_window("overlay") {
+                    let _ = overlay.emit("permission-request", serde_json::json!({
+                        "requestId": req_id,
+                        "origin": origin,
+                        "permissionType": perm_type
+                    }));
+                }
+                true
+            });
+
+            // Audio playing indicator per tab
+            let app_for_audio = app_handle.clone();
+            let id_for_audio = tab_id_for_wv.clone();
+            wv.connect_is_playing_audio_notify(move |webview| {
+                let is_playing = webview.is_playing_audio();
+                if let Some(overlay) = app_for_audio.get_webview_window("overlay") {
+                    let _ = overlay.emit("tab-audio-changed", serde_json::json!({
+                        "tabId": id_for_audio,
+                        "isPlaying": is_playing
+                    }));
+                }
+            });
+
             // HTML5 Fullscreen video support (YouTube, Vimeo, etc.)
             let app_for_enter_fs = app_handle.clone();
             wv.connect_enter_fullscreen(move |_wv| {
@@ -2774,4 +2867,108 @@ pub fn show_in_folder(path: String) -> Result<(), String> {
             .map_err(|e| e.to_string())?;
     }
     Ok(())
+}
+
+#[cfg(target_os = "linux")]
+thread_local! {
+    static PENDING_PERMISSIONS: std::cell::RefCell<std::collections::HashMap<String, (webkit2gtk::PermissionRequest, String, String)>> =
+        std::cell::RefCell::new(std::collections::HashMap::new());
+}
+
+#[tauri::command]
+pub fn respond_permission_request(
+    app: tauri::AppHandle,
+    request_id: String,
+    allow: bool,
+    remember: bool,
+) -> Result<(), String> {
+    #[cfg(target_os = "linux")]
+    {
+        let _ = app.run_on_main_thread(move || {
+            use webkit2gtk::PermissionRequestExt;
+            let entry = PENDING_PERMISSIONS.with(|cell| cell.borrow_mut().remove(&request_id));
+            if let Some((req, origin, perm_type)) = entry {
+                if allow {
+                    req.allow();
+                } else {
+                    req.deny();
+                }
+                if remember {
+                    let decision = if allow { "allow" } else { "deny" };
+                    let ts = std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .map(|d| d.as_secs() as i64)
+                        .unwrap_or(0);
+                    let _ = crate::db::with_db(|conn| {
+                        conn.execute(
+                            "INSERT INTO site_permissions (origin, permission_type, decision, updated_at)
+                             VALUES (?1, ?2, ?3, ?4)
+                             ON CONFLICT(origin, permission_type) DO UPDATE SET
+                               decision = excluded.decision,
+                               updated_at = excluded.updated_at",
+                            rusqlite::params![origin, perm_type, decision, ts],
+                        )
+                        .map_err(|e| e.to_string())?;
+                        Ok(())
+                    });
+                }
+            }
+        });
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub fn set_tab_muted(app: tauri::AppHandle, tab_id: String, muted: bool) -> Result<(), String> {
+    #[cfg(target_os = "linux")]
+    {
+        if let Some(wv) = app.get_webview(&tab_id) {
+            let _ = wv.with_webview(move |platform_wv| {
+                use webkit2gtk::WebViewExt;
+                platform_wv.inner().set_is_muted(muted);
+            });
+        }
+    }
+    Ok(())
+}
+
+#[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+pub struct SitePermissionEntry {
+    pub id: i64,
+    pub origin: String,
+    pub permission_type: String,
+    pub decision: String,
+}
+
+#[tauri::command]
+pub fn get_site_permissions() -> Result<Vec<SitePermissionEntry>, String> {
+    crate::db::with_db(|conn| {
+        let mut stmt = conn
+            .prepare("SELECT id, origin, permission_type, decision FROM site_permissions ORDER BY updated_at DESC")
+            .map_err(|e| e.to_string())?;
+        let rows = stmt
+            .query_map([], |row| {
+                Ok(SitePermissionEntry {
+                    id: row.get(0)?,
+                    origin: row.get(1)?,
+                    permission_type: row.get(2)?,
+                    decision: row.get(3)?,
+                })
+            })
+            .map_err(|e| e.to_string())?;
+        let mut list = Vec::new();
+        for row in rows {
+            list.push(row.map_err(|e| e.to_string())?);
+        }
+        Ok(list)
+    })
+}
+
+#[tauri::command]
+pub fn delete_site_permission(id: i64) -> Result<(), String> {
+    crate::db::with_db(|conn| {
+        conn.execute("DELETE FROM site_permissions WHERE id = ?1", rusqlite::params![id])
+            .map_err(|e| e.to_string())?;
+        Ok(())
+    })
 }

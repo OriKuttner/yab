@@ -265,6 +265,11 @@
             <span class="menu-item-shortcut">Ctrl+H</span>
           </button>
 
+          <button class="menu-item" (click)="openPermissions()">
+            <span class="menu-item-label">Site Permissions</span>
+            <span class="menu-item-shortcut"></span>
+          </button>
+
           <button class="menu-item" (click)="openSettings()">
             <span class="menu-item-label">Settings</span>
             <span class="menu-item-shortcut">Ctrl+,</span>
@@ -520,6 +525,15 @@
 
         <span class="tab-name" [title]="tab.title">{{ tab.title }}</span>
 
+        @if (tab.isPlayingAudio || tab.isMuted) {
+          <button
+            class="tab-audio-btn"
+            (click)="toggleTabMute(tab, $event)"
+            [title]="tab.isMuted ? 'Unmute tab' : 'Mute tab'"
+          >
+            {{ tab.isMuted ? '🔇' : '🔊' }}
+          </button>
+        }
         <button
           class="tab-close-btn"
           (click)="closeTab(tab.id, $event)"
@@ -677,6 +691,14 @@
       />
     }
 
+    @if (isPermissionsOpen()) {
+      <app-permissions-modal
+        [permissions]="sitePermissions()"
+        (close)="closePermissions()"
+        (resetPermission)="deleteSitePermission($event)"
+      />
+    }
+
     @if (isBookmarksOpen()) {
       <app-bookmarks-modal
         [folders]="bookmarkFolders()"
@@ -706,6 +728,30 @@
         (clearAll)="clearAllHistory()"
         (searchChange)="loadHistory($event)"
       />
+    }
+
+    @if (permissionPrompt()) {
+      <div class="permission-card">
+        <div class="permission-header">
+          <div class="permission-title">
+            <strong>{{ permissionPrompt()!.origin }}</strong> wants to use
+            <strong>{{ permissionPrompt()!.permissionType.replace('_', ' ') }}</strong>
+          </div>
+          <button class="icon-btn" (click)="dismissPermission()" title="Close">✕</button>
+        </div>
+        <label class="permission-remember">
+          <input
+            type="checkbox"
+            [checked]="permissionRemember()"
+            (change)="permissionRemember.set($any($event.target).checked)"
+          />
+          <span>Remember this decision</span>
+        </label>
+        <div class="permission-actions">
+          <button class="perm-btn perm-deny" (click)="respondPermission(false)">Deny</button>
+          <button class="perm-btn perm-allow" (click)="respondPermission(true)">Allow</button>
+        </div>
+      </div>
     }
 
     @if (toastMessage()) {

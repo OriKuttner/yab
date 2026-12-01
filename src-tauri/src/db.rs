@@ -86,6 +86,15 @@ fn init_db() -> Result<Connection, String> {
 
         INSERT OR IGNORE INTO bookmark_folders (name, position, created_at)
         VALUES ('general', 0, strftime('%s', 'now'));
+
+        CREATE TABLE IF NOT EXISTS site_permissions (
+            id INTEGER PRIMARY KEY AUTOINCREMENT,
+            origin TEXT NOT NULL,
+            permission_type TEXT NOT NULL,
+            decision TEXT NOT NULL,
+            updated_at INTEGER NOT NULL,
+            UNIQUE(origin, permission_type)
+        );
         "#,
     )
     .map_err(|e| format!("Failed to initialize database schema: {}", e))?;

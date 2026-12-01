@@ -1,0 +1,27 @@
+<div class="permissions-backdrop">
+  <div class="permissions-modal">
+    <div class="permissions-header">
+      <h2>Site Permissions</h2>
+      <button class="icon-btn" (click)="close.emit()" title="Close">✕</button>
+    </div>
+
+    <div class="permissions-body">
+      @for (perm of permissions; track perm.id) {
+        <div class="permission-row">
+          <div class="permission-info">
+            <span class="permission-origin">{{ perm.origin }}</span>
+            <span class="permission-meta">
+              {{ perm.permission_type.replace('_', ' ') }} ·
+              <strong [class]="perm.decision === 'allow' ? 'dec-allow' : 'dec-deny'">
+                {{ perm.decision }}
+              </strong>
+            </span>
+          </div>
+          <button class="btn-reset" (click)="resetPermission.emit(perm.id)">Reset</button>
+        </div>
+      } @empty {
+        <div class="empty-state">No saved site permissions yet.</div>
+      }
+    </div>
+  </div>
+</div>

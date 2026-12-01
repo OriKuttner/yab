@@ -1289,5 +1289,77 @@ body, html {
   text-overflow: ellipsis;
 }
 
+.tab-audio-btn {
+  background: transparent;
+  border: none;
+  cursor: pointer;
+  font-size: 13px;
+  padding: 2px 4px;
+  border-radius: 4px;
+}
+
+.tab-audio-btn:hover {
+  background-color: #e2e8f0;
+}
+
+.permission-card {
+  position: fixed;
+  top: 16px;
+  left: 20px;
+  width: 340px;
+  background-color: #ffffff;
+  border: 1px solid #cbd5e1;
+  border-radius: 12px;
+  padding: 14px 16px;
+  z-index: 1000025;
+  pointer-events: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  color: #0f172a;
+  font-size: 13px;
+}
+
+.permission-header {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.permission-remember {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 12px;
+  color: #475569;
+}
+
+.permission-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+}
+
+.perm-btn {
+  padding: 6px 14px;
+  border-radius: 6px;
+  font-size: 13px;
+  font-weight: 500;
+  cursor: pointer;
+  border: 1px solid #cbd5e1;
+}
+
+.perm-deny {
+  background-color: #f8fafc;
+  color: #0f172a;
+}
+
+.perm-allow {
+  background-color: #2563eb;
+  border-color: #2563eb;
+  color: #ffffff;
+}
+
 
 

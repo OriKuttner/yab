@@ -201,7 +201,11 @@ pub fn run() {
             bookmarks::delete_bookmark_folder,
             history::get_history,
             history::delete_history_entry,
-            history::clear_all_history
+            history::clear_all_history,
+            tabs::respond_permission_request,
+            tabs::set_tab_muted,
+            tabs::get_site_permissions,
+            tabs::delete_site_permission
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

@@ -13,6 +13,10 @@ import {
 } from "./bookmarks/bookmarks-modal.component";
 import { CertInfo, CertModalComponent } from "./security/cert-modal.component";
 import { HistoryEntry, HistoryModalComponent } from "./history/history-modal.component";
+import {
+  PermissionsModalComponent,
+  SitePermissionEntry,
+} from "./permissions/permissions-modal.component";
 
 export interface Tab {
   id: string;
@@ -22,6 +26,8 @@ export interface Tab {
   isLoading?: boolean;
   canGoBack?: boolean;
   canGoForward?: boolean;
+  isPlayingAudio?: boolean;
+  isMuted?: boolean;
 }
 
 export interface TlsCheckResult {
@@ -88,6 +94,7 @@ export interface DownloadItem {
     BookmarksModalComponent,
     CertModalComponent,
     HistoryModalComponent,
+    PermissionsModalComponent,
   ],
   templateUrl: "./app.component.html",
   styleUrl: "./app.component.css",
@@ -136,6 +143,12 @@ export class AppComponent {
   // History modal state
   isHistoryOpen = signal<boolean>(false);
   historyEntries = signal<HistoryEntry[]>([]);
+
+  // Site Permissions state
+  permissionPrompt = signal<{ requestId: string; origin: string; permissionType: string } | null>(null);
+  permissionRemember = signal<boolean>(true);
+  sitePermissions = signal<SitePermissionEntry[]>([]);
+  isPermissionsOpen = signal<boolean>(false);
 
   // UI state
   urlInputValue = signal<string>("");
@@ -225,6 +238,26 @@ export class AppComponent {
       listen("toggle-bookmark", () => this.toggleBookmarkCurrentTab());
       listen("open-settings", () => this.openSettings());
       listen("open-history", () => this.openHistory());
+      listen<{ requestId: string; origin: string; permissionType: string }>(
+        "permission-request",
+        async (event) => {
+          this.permissionRemember.set(true);
+          this.permissionPrompt.set(event.payload);
+          this.cdr.detectChanges();
+          try {
+            const { invoke } = await import("@tauri-apps/api/core");
+            await invoke("show_overlay", { mode: "url_bar_focus" });
+            await invoke("set_overlay_height", { height: 220 });
+          } catch (_e) {}
+        }
+      );
+      listen<{ tabId: string; isPlaying: boolean }>("tab-audio-changed", (event) => {
+        const { tabId, isPlaying } = event.payload;
+        this.tabs.update((list) =>
+          list.map((t) => (t.id === tabId ? { ...t, isPlayingAudio: isPlaying } : t))
+        );
+        this.cdr.detectChanges();
+      });
       listen("close-active-tab", () => {
         const currentId = this.activeTabId();
         if (currentId) {
@@ -408,7 +441,9 @@ export class AppComponent {
       this.isSettingsOpen() ||
       this.isBookmarksOpen() ||
       !!this.certModalInfo() ||
-      this.isHistoryOpen()
+      this.isHistoryOpen() ||
+      !!this.permissionPrompt() ||
+      this.isPermissionsOpen()
     ) {
       return;
     }
@@ -421,7 +456,9 @@ export class AppComponent {
         !this.isSettingsOpen() &&
         !this.isBookmarksOpen() &&
         !this.certModalInfo() &&
-        !this.isHistoryOpen()
+        !this.isHistoryOpen() &&
+        !this.permissionPrompt() &&
+        !this.isPermissionsOpen()
       ) {
         if (this.hasFloatingPanel()) {
           // Keep the overlay visible for the floating panel (e.g. Find bar),
@@ -1154,7 +1191,9 @@ export class AppComponent {
         !this.isSettingsOpen() &&
         !this.isBookmarksOpen() &&
         !this.certModalInfo() &&
-        !this.isHistoryOpen()
+        !this.isHistoryOpen() &&
+        !this.permissionPrompt() &&
+        !this.isPermissionsOpen()
       ) {
         try {
           const { invoke } = await import("@tauri-apps/api/core");
@@ -1652,6 +1691,11 @@ export class AppComponent {
     this.clearAutoHideTimer();
     this.isMenuOpen.set(false);
     this.isDrawerOpen.set(false);
+    try {
+      const { invoke } = await import("@tauri-apps/api/core");
+      const perms = await invoke<SitePermissionEntry[]>("get_site_permissions");
+      this.sitePermissions.set(perms || []);
+    } catch (_e) {}
     this.isSettingsOpen.set(true);
     this.cdr.detectChanges();
     try {
@@ -1948,5 +1992,90 @@ export class AppComponent {
     } catch (e) {
       console.error("Failed to clear history:", e);
     }
+  }
+
+  // --- Site Permissions & Audio Controls ---
+  async respondPermission(allow: boolean) {
+    const req = this.permissionPrompt();
+    if (!req) return;
+    const remember = this.permissionRemember();
+    this.permissionPrompt.set(null);
+    this.cdr.detectChanges();
+    try {
+      const { invoke } = await import("@tauri-apps/api/core");
+      await invoke("respond_permission_request", {
+        requestId: req.requestId,
+        allow,
+        remember,
+      });
+    } catch (e) {
+      console.error("Failed to respond to permission request:", e);
+    }
+    await this.closeDrawerAndHide();
+  }
+
+  async dismissPermission() {
+    const req = this.permissionPrompt();
+    if (!req) return;
+    this.permissionPrompt.set(null);
+    this.cdr.detectChanges();
+    try {
+      const { invoke } = await import("@tauri-apps/api/core");
+      await invoke("respond_permission_request", {
+        requestId: req.requestId,
+        allow: false,
+        remember: false,
+      });
+    } catch (_e) {}
+    await this.closeDrawerAndHide();
+  }
+
+  async toggleTabMute(tab: Tab, event: MouseEvent) {
+    event.stopPropagation();
+    const nextMuted = !tab.isMuted;
+    this.tabs.update((list) =>
+      list.map((t) => (t.id === tab.id ? { ...t, isMuted: nextMuted } : t))
+    );
+    this.cdr.detectChanges();
+    try {
+      const { invoke } = await import("@tauri-apps/api/core");
+      await invoke("set_tab_muted", { tabId: tab.id, muted: nextMuted });
+    } catch (e) {
+      console.error("Failed to toggle tab mute:", e);
+    }
+  }
+
+  async deleteSitePermission(id: number) {
+    try {
+      const { invoke } = await import("@tauri-apps/api/core");
+      await invoke("delete_site_permission", { id });
+      this.sitePermissions.update((list) => list.filter((p) => p.id !== id));
+      this.cdr.detectChanges();
+    } catch (e) {
+      console.error("Failed to delete site permission:", e);
+    }
+  }
+
+  async openPermissions() {
+    this.clearAutoHideTimer();
+    this.isMenuOpen.set(false);
+    this.isDrawerOpen.set(false);
+    try {
+      const { invoke } = await import("@tauri-apps/api/core");
+      const perms = await invoke<SitePermissionEntry[]>("get_site_permissions");
+      this.sitePermissions.set(perms || []);
+    } catch (_e) {}
+    this.isPermissionsOpen.set(true);
+    this.cdr.detectChanges();
+    try {
+      const { invoke } = await import("@tauri-apps/api/core");
+      await invoke("show_overlay", { mode: "full" });
+    } catch (_e) {}
+  }
+
+  async closePermissions() {
+    this.isPermissionsOpen.set(false);
+    this.cdr.detectChanges();
+    await this.closeDrawerAndHide();
   }
 }
