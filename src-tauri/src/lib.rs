@@ -16,6 +16,10 @@ pub fn run() {
             #[cfg(target_os = "linux")]
             {
                 gtk::Widget::set_default_direction(gtk::TextDirection::Ltr);
+                use webkit2gtk::WebContextExt;
+                if let Some(ctx) = webkit2gtk::WebContext::default() {
+                    ctx.set_favicon_database_directory(None);
+                }
             }
 
             // Create main as a pure native OS host window (with standard titlebar & borders, no Angular webview)
@@ -45,9 +49,23 @@ pub fn run() {
             #[cfg(target_os = "linux")]
             {
                 use gtk::prelude::*;
+                use webkit2gtk::WebViewExt;
+
+                let _ = overlay_window.with_webview(|platform_webview| {
+                    let wv = platform_webview.inner();
+                    wv.set_background_color(&gdk::RGBA::new(0.0, 0.0, 0.0, 0.0));
+                });
+
                 if let (Ok(main_gtk), Ok(overlay_gtk)) =
                     (main_window.gtk_window(), overlay_window.gtk_window())
                 {
+                    overlay_gtk.set_app_paintable(true);
+                    overlay_gtk.connect_draw(|_win, cr| {
+                        cr.set_operator(gdk::cairo::Operator::Source);
+                        cr.set_source_rgba(0.0, 0.0, 0.0, 0.0);
+                        let _ = cr.paint();
+                        glib::Propagation::Proceed
+                    });
                     // Bind overlay as transient child of main: stays above main, yields to other desktop apps
                     overlay_gtk.set_transient_for(Some(&main_gtk));
 

@@ -1,4 +1,4 @@
-import { Component, HostListener, computed, signal } from "@angular/core";
+import { ChangeDetectorRef, Component, HostListener, computed, signal } from "@angular/core";
 import { CommonModule } from "@angular/common";
 import { FormsModule } from "@angular/forms";
 
@@ -73,7 +73,7 @@ export class AppComponent {
   private autoHideTimeout: any = null;
   private readonly AUTO_HIDE_DELAY_MS = 5000;
 
-  constructor() {
+  constructor(private cdr: ChangeDetectorRef) {
     this.initTauriListeners();
   }
 
@@ -84,6 +84,7 @@ export class AppComponent {
       listen("focus-address-bar", () => this.focusUrlInput());
       listen("overlay-unfocused", () => this.handleOverlayUnfocused());
       listen("open-tab-drawer", () => this.openDrawerFromShortcut());
+      listen("new-tab-with-drawer", () => this.createTabWithDrawer());
       listen<string>("open-url-in-new-tab", (event) => {
         if (typeof event.payload === "string" && event.payload.trim()) {
           this.createTab(event.payload.trim());
@@ -165,7 +166,21 @@ export class AppComponent {
 
   private openDrawerFromShortcut() {
     this.clearAutoHideTimer();
+    this.isHoveringTop.set(true);
     this.isDrawerOpen.set(true);
+    this.cdr.detectChanges();
+  }
+
+  async onTopBarMouseMove(event: MouseEvent) {
+    if (event.clientX <= 12 && event.clientY <= 12 && !this.isDrawerOpen()) {
+      this.clearAutoHideTimer();
+      this.isHoveringTop.set(true);
+      this.isDrawerOpen.set(true);
+      try {
+        const { invoke } = await import("@tauri-apps/api/core");
+        await invoke("show_overlay", { mode: "drawer" });
+      } catch (e) {}
+    }
   }
 
   @HostListener("window:blur")
@@ -181,6 +196,13 @@ export class AppComponent {
     const shift = event.shiftKey;
     const alt = event.altKey;
     const code = event.code;
+
+    // Ctrl+Shift+T -> Open Tab Drawer, create a new tab, and focus address bar
+    if (ctrl && shift && !alt && code === "KeyT") {
+      event.preventDefault();
+      this.createTabWithDrawer();
+      return;
+    }
 
     // Ctrl+T or Ctrl+\ or Ctrl+Shift+L or Alt+W -> Toggle Tab Drawer
     if (
@@ -268,23 +290,24 @@ export class AppComponent {
     if (input) input.blur();
 
     if (this.hasActiveWebpage()) {
-      try {
-        const { invoke } = await import("@tauri-apps/api/core");
-        await invoke("hide_overlay");
-      } catch (e) {}
+      // Allow WebKitGTK to flush the updated transparent DOM before hiding the X11 overlay surface
+      await new Promise<void>((resolve) =>
+        requestAnimationFrame(() => requestAnimationFrame(() => resolve()))
+      );
+      if (this.hasActiveWebpage() && !this.isDrawerOpen() && !this.isInputFocused() && !this.isHoveringTop()) {
+        try {
+          const { invoke } = await import("@tauri-apps/api/core");
+          await invoke("hide_overlay");
+        } catch (e) {}
+      }
     }
   }
 
   onTopHover(isHovering: boolean) {
     if (isHovering) {
       this.isHoveringTop.set(true);
-      if (this.hasActiveWebpage() && !this.isDrawerOpen()) {
-        import("@tauri-apps/api/core")
-          .then(({ invoke }) => invoke("show_overlay", { mode: "url_bar" }))
-          .catch(() => {});
-        if (!this.isInputFocused() && !this.autoHideTimeout) {
-          this.scheduleAutoHide(this.AUTO_HIDE_DELAY_MS);
-        }
+      if (this.hasActiveWebpage() && !this.isDrawerOpen() && !this.isInputFocused() && !this.autoHideTimeout) {
+        this.scheduleAutoHide(this.AUTO_HIDE_DELAY_MS);
       }
     } else {
       if (this.hasActiveWebpage() && !this.isDrawerOpen() && !this.isInputFocused() && !this.autoHideTimeout) {
@@ -401,6 +424,7 @@ export class AppComponent {
             : tab
         )
       );
+      this.cdr.detectChanges();
       try {
         const { invoke } = await import("@tauri-apps/api/core");
         await invoke("navigate_tab", { tabId: currentActive.id, url: target });
@@ -449,7 +473,11 @@ export class AppComponent {
     }
   }
 
-  async createTab(url: string = "") {
+  async createTabWithDrawer() {
+    await this.createTab("", true);
+  }
+
+  async createTab(url: string = "", forceOpenDrawer: boolean = false) {
     const finalId = "tab-" + Date.now() + "-" + Math.floor(Math.random() * 1000);
     const newTab: Tab = {
       id: finalId,
@@ -462,6 +490,7 @@ export class AppComponent {
     this.tabs.update((tabs) => [...tabs, newTab]);
     this.activeTabId.set(finalId);
     this.urlInputValue.set(url);
+    this.cdr.detectChanges();
 
     if (url) {
       try {
@@ -472,7 +501,7 @@ export class AppComponent {
       }
       await this.closeDrawerAndHide();
     } else {
-      this.isDrawerOpen.set(this.tabs().length > 1);
+      this.isDrawerOpen.set(forceOpenDrawer || this.tabs().length > 1);
       await this.focusUrlInput();
     }
   }

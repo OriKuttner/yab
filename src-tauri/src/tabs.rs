@@ -46,10 +46,17 @@ pub fn update_main_window_title(app: &AppHandle, page_title: Option<&str>) {
 }
 
 #[cfg(target_os = "linux")]
-fn extract_favicon_from_webview(
-    webview: &webkit2gtk::WebView,
+#[derive(serde::Serialize, Clone)]
+#[serde(rename_all = "camelCase")]
+struct TabFaviconPayload {
+    tab_id: String,
+    favicon: String,
+}
+
+#[cfg(target_os = "linux")]
+fn surface_to_pixbuf_and_data_url(
+    surface: gdk::cairo::Surface,
 ) -> Option<(gdk::gdk_pixbuf::Pixbuf, String)> {
-    let surface = webview.favicon()?;
     let img = gdk::cairo::ImageSurface::try_from(surface).ok()?;
     let w = img.width();
     let h = img.height();
@@ -61,6 +68,58 @@ fn extract_favicon_from_webview(
     let b64 = glib::base64_encode(&png_bytes);
     let data_url = format!("data:image/png;base64,{}", b64);
     Some((pixbuf, data_url))
+}
+
+#[cfg(target_os = "linux")]
+fn extract_favicon_from_webview(
+    webview: &webkit2gtk::WebView,
+) -> Option<(gdk::gdk_pixbuf::Pixbuf, String)> {
+    let surface = webview.favicon()?;
+    surface_to_pixbuf_and_data_url(surface)
+}
+
+#[cfg(target_os = "linux")]
+fn apply_favicon(app: &AppHandle, tab_id: &str, pixbuf: gdk::gdk_pixbuf::Pixbuf, data_url: String) {
+    if is_active_tab(tab_id) {
+        update_main_window_icon(app, Some(&pixbuf));
+    }
+    if let Some(overlay) = app.get_webview_window("overlay") {
+        let _ = overlay.emit(
+            "tab-favicon-changed",
+            TabFaviconPayload {
+                tab_id: tab_id.to_string(),
+                favicon: data_url,
+            },
+        );
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn sync_webview_favicon(app: &AppHandle, tab_id: &str, webview: &webkit2gtk::WebView) {
+    use webkit2gtk::{FaviconDatabaseExt, WebContextExt};
+
+    if let Some((pixbuf, data_url)) = extract_favicon_from_webview(webview) {
+        apply_favicon(app, tab_id, pixbuf, data_url);
+        return;
+    }
+
+    // Fallback for cached favicons: query WebKitGTK's FaviconDatabase directly by current URI
+    if let (Some(ctx), Some(uri)) = (webview.context(), webview.uri()) {
+        let uri_str = uri.to_string();
+        if !uri_str.trim().is_empty() {
+            if let Some(db) = ctx.favicon_database() {
+                let app_clone = app.clone();
+                let id_clone = tab_id.to_string();
+                db.favicon(&uri_str, webkit2gtk::gio::Cancellable::NONE, move |res| {
+                    if let Ok(surface) = res {
+                        if let Some((pixbuf, data_url)) = surface_to_pixbuf_and_data_url(surface) {
+                            apply_favicon(&app_clone, &id_clone, pixbuf, data_url);
+                        }
+                    }
+                });
+            }
+        }
+    }
 }
 
 #[cfg(target_os = "linux")]
@@ -136,11 +195,15 @@ pub fn sync_overlay_geometry(app: &AppHandle) {
 fn present_overlay_window(app: &AppHandle, focus: bool, timestamp: Option<u32>) {
     if let Some(overlay) = app.get_webview_window("overlay") {
         let _ = overlay.show();
-        if focus {
-            #[cfg(target_os = "linux")]
-            {
-                use gtk::prelude::*;
-                if let Ok(overlay_gtk) = overlay.gtk_window() {
+        #[cfg(target_os = "linux")]
+        {
+            use gtk::prelude::*;
+            let _ = overlay.with_webview(|platform_webview| {
+                platform_webview.inner().queue_draw();
+            });
+            if let Ok(overlay_gtk) = overlay.gtk_window() {
+                overlay_gtk.queue_draw();
+                if focus {
                     if let Some(ts) = timestamp {
                         overlay_gtk.present_with_time(ts);
                     } else {
@@ -148,6 +211,8 @@ fn present_overlay_window(app: &AppHandle, focus: bool, timestamp: Option<u32>) 
                     }
                 }
             }
+        }
+        if focus {
             let _ = overlay.set_focus();
         }
     }
@@ -178,6 +243,22 @@ pub fn show_overlay_url_bar_from_hover(app: &AppHandle) {
     }
 }
 
+/// Triggered from native GTK mouse hover in the top-left corner (x <= 12, y <= 12):
+/// uses the exact same overlay reveal path as Ctrl+T (with X11 event timestamp).
+pub fn show_overlay_drawer_from_hover(app: &AppHandle, timestamp: Option<u32>) {
+    if OVERLAY_MODE.load(Ordering::SeqCst) == OVERLAY_MODE_FULL {
+        return;
+    }
+    if let Ok(guard) = LAST_HIDE_TIME.lock() {
+        if let Some(last) = *guard {
+            if last.elapsed() < Duration::from_millis(500) {
+                return;
+            }
+        }
+    }
+    show_overlay_drawer_from_shortcut(app, timestamp);
+}
+
 /// Triggered from native GTK Ctrl+L / Alt+D / Alt+/ shortcut: shows the bar and focuses the URL input.
 pub fn show_overlay_url_bar_from_shortcut(app: &AppHandle, timestamp: Option<u32>) {
     OVERLAY_MODE.store(OVERLAY_MODE_URL_BAR, Ordering::SeqCst);
@@ -188,7 +269,7 @@ pub fn show_overlay_url_bar_from_shortcut(app: &AppHandle, timestamp: Option<u32
     }
 }
 
-/// Triggered from native GTK Ctrl+\ / Ctrl+Shift+L / Alt+W shortcut: expands overlay and opens drawer.
+/// Triggered from native GTK Ctrl+T / Ctrl+\ / Ctrl+Shift+L / Alt+W shortcut: expands overlay and opens drawer.
 pub fn show_overlay_drawer_from_shortcut(app: &AppHandle, timestamp: Option<u32>) {
     show_overlay_full_with_time(app, timestamp);
     if let Some(overlay) = app.get_webview_window("overlay") {
@@ -325,6 +406,15 @@ pub fn handle_gtk_key_press(app: &AppHandle, event: &gdk::EventKey) -> glib::Pro
     // Ctrl + '0' / Numpad '0' => Reset Zoom to 100%
     if is_ctrl && !is_shift && !is_alt && matches(&[keys::_0, keys::KP_0], &[19, 90]) {
         zoom_active_tab(app, None, "reset");
+        return glib::Propagation::Stop;
+    }
+
+    // Ctrl + Shift + T => Open Tab Drawer, create a new tab, and focus address bar
+    if is_ctrl && is_shift && !is_alt && matches(&[keys::t, keys::T], &[28]) {
+        show_overlay_full_with_time(app, ts);
+        if let Some(overlay) = app.get_webview_window("overlay") {
+            let _ = overlay.emit("new-tab-with-drawer", ());
+        }
         return glib::Propagation::Stop;
     }
 
@@ -630,6 +720,11 @@ pub fn open_tab(app: AppHandle, url: String, tab_id: Option<String>) -> Result<S
     let log_width = inner_size.width as f64 / scale_factor;
     let log_height = inner_size.height as f64 / scale_factor;
 
+    // Mark this tab active and reset window icon BEFORE creating the WebView so early cached favicon events apply cleanly
+    set_active_tab_id(Some(tab_id.clone()));
+    #[cfg(target_os = "linux")]
+    update_main_window_icon(&app, None);
+
     let tab_webview = main_window
         .add_child(
             WebviewBuilder::new(&tab_id, WebviewUrl::External(parsed_url))
@@ -666,13 +761,6 @@ pub fn open_tab(app: AppHandle, url: String, tab_id: Option<String>) -> Result<S
             is_loading: bool,
         }
 
-        #[derive(serde::Serialize, Clone)]
-        #[serde(rename_all = "camelCase")]
-        struct TabFaviconPayload {
-            tab_id: String,
-            favicon: String,
-        }
-
         let app_handle = app.clone();
         let tab_id_for_wv = tab_id.clone();
         let _ = tab_webview.with_webview(move |platform_webview| {
@@ -680,7 +768,7 @@ pub fn open_tab(app: AppHandle, url: String, tab_id: Option<String>) -> Result<S
 
             let wv = platform_webview.inner();
 
-            // Enable WebKitGTK's built-in FaviconDatabase once per WebContext
+            // Ensure WebKitGTK's built-in FaviconDatabase is enabled for this WebView's context
             if !FAVICON_DB_INIT.swap(true, Ordering::SeqCst) {
                 if let Some(ctx) = wv.context() {
                     ctx.set_favicon_database_directory(None);
@@ -704,21 +792,10 @@ pub fn open_tab(app: AppHandle, url: String, tab_id: Option<String>) -> Result<S
             let app_for_favicon = app_handle.clone();
             let id_for_favicon = tab_id_for_wv.clone();
             wv.connect_favicon_notify(move |webview| {
-                if let Some((pixbuf, data_url)) = extract_favicon_from_webview(webview) {
-                    if is_active_tab(&id_for_favicon) {
-                        update_main_window_icon(&app_for_favicon, Some(&pixbuf));
-                    }
-                    if let Some(overlay) = app_for_favicon.get_webview_window("overlay") {
-                        let _ = overlay.emit(
-                            "tab-favicon-changed",
-                            TabFaviconPayload {
-                                tab_id: id_for_favicon.clone(),
-                                favicon: data_url,
-                            },
-                        );
-                    }
-                }
+                sync_webview_favicon(&app_for_favicon, &id_for_favicon, webview);
             });
+            // Also check immediately in case a cached favicon is already present
+            sync_webview_favicon(&app_handle, &tab_id_for_wv, &wv);
 
             // Sync real webpage <title> to the tab list in Angular and the OS window title
             let app_for_title = app_handle.clone();
@@ -792,6 +869,7 @@ pub fn open_tab(app: AppHandle, url: String, tab_id: Option<String>) -> Result<S
                                 );
                             }
                         }
+                        sync_webview_favicon(&app_for_load, &id_for_load, webview);
                     }
                 }
             });
@@ -812,12 +890,14 @@ pub fn open_tab(app: AppHandle, url: String, tab_id: Option<String>) -> Result<S
                 false
             });
 
-            // Listen for mouse hover near the very top edge of the viewport (y <= 4) to reveal address bar overlay
+            // Listen for mouse hover in top-left corner (drawer + URL bar) or top edge (URL bar only)
             wv.add_events(gdk::EventMask::POINTER_MOTION_MASK);
             let app_for_motion = app_handle.clone();
             wv.connect_motion_notify_event(move |_wv, event| {
-                let (_x, y) = event.position();
-                if y <= 4.0 {
+                let (x, y) = event.position();
+                if x <= 12.0 && y <= 12.0 {
+                    show_overlay_drawer_from_hover(&app_for_motion, Some(event.time()));
+                } else if y <= 4.0 {
                     show_overlay_url_bar_from_hover(&app_for_motion);
                 }
                 glib::Propagation::Proceed
@@ -888,13 +968,7 @@ pub fn open_tab(app: AppHandle, url: String, tab_id: Option<String>) -> Result<S
         });
     }
 
-    set_active_tab_id(Some(tab_id.clone()));
-    #[cfg(target_os = "linux")]
-    update_main_window_icon(&app, None);
-
-    // Hide overlay window so website occupies 100% of the client viewport
-    hide_overlay_window(&app);
-
+    // Overlay hiding is finalized by Angular's closeDrawerAndHide() after painting one transparent frame
     Ok(tab_id)
 }
 
@@ -931,12 +1005,13 @@ pub fn switch_tab(app: AppHandle, tab_id: String) -> Result<(), String> {
                 #[cfg(target_os = "linux")]
                 {
                     let app_clone = app.clone();
+                    let id_clone = tab_id.clone();
                     let _ = wv.with_webview(move |platform_webview| {
                         let inner = platform_webview.inner();
                         let title = inner.title().map(|t| t.to_string());
                         update_main_window_title(&app_clone, title.as_deref());
-                        let icon = extract_favicon_from_webview(&inner).map(|(pb, _)| pb);
-                        update_main_window_icon(&app_clone, icon.as_ref());
+                        update_main_window_icon(&app_clone, None);
+                        sync_webview_favicon(&app_clone, &id_clone, &inner);
                     });
                 }
             } else {
@@ -959,7 +1034,6 @@ pub fn navigate_tab(app: AppHandle, tab_id: String, url: String) -> Result<(), S
         set_active_tab_id(Some(tab_id));
         wv.navigate(parsed_url)
             .map_err(|e| e.to_string())?;
-        hide_overlay_window(&app);
     } else {
         // New empty tab has no webview yet: create a dedicated child webview for this tab_id
         open_tab(app.clone(), url, Some(tab_id))?;

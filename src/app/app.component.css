@@ -458,29 +458,29 @@ body, html {
 }
 
 .shortcuts-guide {
-  display: flex;
-  flex-direction: column;
-  gap: 12px;
+  display: grid;
+  grid-template-columns: auto 1fr;
+  align-items: center;
+  column-gap: 20px;
+  row-gap: 12px;
   background-color: #f8fafc;
   border: 1px solid #e2e8f0;
   border-radius: 10px;
   padding: 16px 24px;
+  font-size: 13px;
+  text-align: left;
 }
 
 .shortcut-item {
-  display: flex;
-  align-items: center;
-  justify-content: flex-start;
-  gap: 14px;
-  font-size: 13px;
+  display: contents;
 }
 
 .key-combo {
   display: inline-flex;
   align-items: center;
   gap: 4px;
-  min-width: 100px;
   color: #64748b;
+  white-space: nowrap;
 }
 
 .key-combo kbd {
@@ -498,6 +498,7 @@ body, html {
 
 .key-desc {
   color: #475569;
+  text-align: left;
 }
 
 .webview-placeholder {

@@ -4,6 +4,7 @@
     class="hover-trigger"
     (mouseenter)="onTopHover(true)"
     (mouseleave)="onTopHover(false)"
+    (mousemove)="onTopBarMouseMove($event)"
   ></div>
 
   <!-- Top Navigation & Address Bar (Full Width) -->
@@ -12,6 +13,7 @@
     [class.visible]="isUrlBarVisible()"
     (mouseenter)="onTopHover(true)"
     (mouseleave)="onTopHover(false)"
+    (mousemove)="onTopBarMouseMove($event)"
   >
     <div class="nav-controls">
       <!-- Tab Drawer Toggle -->
@@ -236,6 +238,10 @@
           <div class="shortcut-item">
             <span class="key-combo"><kbd>Ctrl</kbd> + <kbd>T</kbd></span>
             <span class="key-desc">Toggle tabs drawer</span>
+          </div>
+          <div class="shortcut-item">
+            <span class="key-combo"><kbd>Ctrl</kbd> + <kbd>Shift</kbd> + <kbd>T</kbd></span>
+            <span class="key-desc">New tab &amp; open drawer</span>
           </div>
           <div class="shortcut-item">
             <span class="key-combo"><kbd>Ctrl</kbd> + <kbd>\</kbd></span>
