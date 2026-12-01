@@ -1,4 +1,4 @@
-use tauri::Manager;
+use tauri::{Emitter, Manager};
 
 pub mod tabs;
 
@@ -13,12 +13,115 @@ pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
         .setup(|app| {
-            // Set the default window icon
-            if let Some(icon) = app.default_window_icon() {
-                if let Some(main_window) = app.get_webview_window("main") {
-                    let _ = main_window.set_icon(icon.clone());
-                }
+            #[cfg(target_os = "linux")]
+            {
+                gtk::Widget::set_default_direction(gtk::TextDirection::Ltr);
             }
+
+            // Create main as a pure native OS host window (with standard titlebar & borders, no Angular webview)
+            let main_window = tauri::window::WindowBuilder::new(app, "main")
+                .title("Vector Browser")
+                .inner_size(1280.0, 800.0)
+                .decorations(true)
+                .resizable(true)
+                .visible(true)
+                .build()?;
+
+            // Create the single dedicated transparent Overlay window that renders the Angular UI
+            let overlay_window = tauri::WebviewWindowBuilder::new(
+                app,
+                "overlay",
+                tauri::WebviewUrl::App("index.html".into()),
+            )
+            .title("Vector Browser Overlay")
+            .inner_size(1280.0, 800.0)
+            .transparent(true)
+            .decorations(false)
+            .skip_taskbar(true)
+            .shadow(false)
+            .visible(false)
+            .build()?;
+
+            #[cfg(target_os = "linux")]
+            {
+                use gtk::prelude::*;
+                if let (Ok(main_gtk), Ok(overlay_gtk)) =
+                    (main_window.gtk_window(), overlay_window.gtk_window())
+                {
+                    // Bind overlay as transient child of main: stays above main, yields to other desktop apps
+                    overlay_gtk.set_transient_for(Some(&main_gtk));
+
+                    // Hide/restore overlay cleanly when main is minimized/unminimized
+                    let app_for_state = app.handle().clone();
+                    main_gtk.connect_window_state_event(move |_win, event| {
+                        let is_iconified = event
+                            .new_window_state()
+                            .contains(gdk::WindowState::ICONIFIED);
+                        if let Some(overlay) = app_for_state.get_webview_window("overlay") {
+                            if is_iconified {
+                                let _ = overlay.hide();
+                            } else if crate::tabs::OVERLAY_MODE
+                                .load(std::sync::atomic::Ordering::SeqCst)
+                                != crate::tabs::OVERLAY_MODE_HIDDEN
+                            {
+                                crate::tabs::sync_overlay_geometry(&app_for_state);
+                                let _ = overlay.show();
+                            }
+                        }
+                        glib::Propagation::Proceed
+                    });
+                }
+
+                // Wait briefly for the X11 WM to decorate & position main, then snap overlay inside client area
+                let app_for_init = app.handle().clone();
+                glib::timeout_add_local_once(std::time::Duration::from_millis(80), move || {
+                    crate::tabs::sync_overlay_geometry(&app_for_init);
+                    if let Some(overlay) = app_for_init.get_webview_window("overlay") {
+                        let _ = overlay.show();
+                        let _ = overlay.set_focus();
+                    }
+                });
+            }
+
+            #[cfg(not(target_os = "linux"))]
+            {
+                crate::tabs::sync_overlay_geometry(app.handle());
+                let _ = overlay_window.show();
+                let _ = overlay_window.set_focus();
+            }
+
+            let app_handle = app.handle().clone();
+            main_window.on_window_event(move |event| match event {
+                tauri::WindowEvent::Moved(_) | tauri::WindowEvent::Resized(_) => {
+                    crate::tabs::sync_overlay_geometry(&app_handle);
+                }
+                tauri::WindowEvent::CloseRequested { .. } => {
+                    if let Some(overlay) = app_handle.get_webview_window("overlay") {
+                        let _ = overlay.close();
+                    }
+                }
+                _ => {}
+            });
+
+            let app_handle_overlay = app.handle().clone();
+            overlay_window.on_window_event(move |event| match event {
+                tauri::WindowEvent::CloseRequested { .. } => {
+                    if let Some(main) = app_handle_overlay.get_window("main") {
+                        let _ = main.close();
+                    }
+                }
+                tauri::WindowEvent::Focused(false) => {
+                    if crate::tabs::OVERLAY_MODE.load(std::sync::atomic::Ordering::SeqCst)
+                        == crate::tabs::OVERLAY_MODE_URL_BAR
+                    {
+                        if let Some(overlay) = app_handle_overlay.get_webview_window("overlay") {
+                            let _ = overlay.emit("overlay-unfocused", ());
+                        }
+                    }
+                }
+                _ => {}
+            });
+
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -26,9 +129,14 @@ pub fn run() {
             tabs::get_user_agent,
             tabs::open_tab,
             tabs::close_tab,
+            tabs::switch_tab,
             tabs::navigate_tab,
+            tabs::reload_tab,
+            tabs::clear_browsing_data,
             tabs::check_tls_certificate,
-            tabs::allow_insecure_host
+            tabs::allow_insecure_host,
+            tabs::show_overlay,
+            tabs::hide_overlay
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

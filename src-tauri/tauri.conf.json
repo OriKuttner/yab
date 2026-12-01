@@ -10,13 +10,7 @@
     "frontendDist": "../dist/tauri-app/browser"
   },
   "app": {
-    "windows": [
-      {
-        "title": "Vector Browser",
-        "width": 800,
-        "height": 600
-      }
-    ],
+    "windows": [],
     "security": {
       "csp": null
     }

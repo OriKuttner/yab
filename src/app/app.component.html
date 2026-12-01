@@ -1,4 +1,4 @@
-<div class="browser-shell" [class.no-tabs]="tabs().length === 0">
+<div class="browser-shell" [class.no-tabs]="!hasActiveWebpage()">
   <!-- Top Trigger Zone for Hover (when tabs are open) -->
   <div
     class="hover-trigger"
@@ -38,7 +38,7 @@
           <polyline points="9 18 15 12 9 6"/>
         </svg>
       </button>
-      <button class="icon-btn" title="Reload">
+      <button class="icon-btn" title="Reload (Ctrl+R / F5)" (click)="reloadCurrentTab(false)">
         <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
           <path d="M23 4v6h-6"/>
           <path d="M1 20v-6h6"/>
@@ -66,6 +66,7 @@
         (focus)="onInputFocus()"
         (blur)="onInputBlur()"
         (keydown.enter)="navigateToUrl()"
+        (keydown.escape)="onInputEscape()"
       />
 
       <span class="shortcut-hint">Ctrl + L</span>
@@ -92,6 +93,9 @@
       </button>
     </div>
   </header>
+
+  <!-- Drawer Backdrop: clicking outside closes drawer and returns to site -->
+  <div class="drawer-backdrop" *ngIf="isDrawerOpen()" (click)="closeDrawerAndHide()"></div>
 
   <!-- Vertical Tab Drawer -->
   <aside class="tab-drawer" [class.open]="isDrawerOpen()">
@@ -235,11 +239,6 @@
       </div>
     </div>
 
-    <!-- Placeholder for actual webview layer when tab is open -->
-    <div class="webview-placeholder" *ngIf="!tlsError() && activeTab()?.url">
-      <div class="active-status">
-        Connected to: <strong>{{ activeTab()?.url }}</strong>
-      </div>
-    </div>
+    <!-- Active tab webview renders directly inside the main window beneath this transparent overlay -->
   </main>
 </div>
