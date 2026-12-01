@@ -1,0 +1,48 @@
+<div class="cert-backdrop">
+  <div class="cert-modal">
+    <div class="cert-header">
+      <h2>Connection Security</h2>
+      <button class="icon-btn" (click)="close.emit()" title="Close">✕</button>
+    </div>
+
+    <div class="cert-body">
+      <div class="cert-status" [class]="'cert-status-' + cert.status">
+        @if (cert.status === 'https') {
+          <span>🔒 Connection is secure (HTTPS)</span>
+        } @else if (cert.status === 'insecure') {
+          <span>⚠️ Certificate warning bypassed</span>
+        } @else {
+          <span>🔓 Connection is not secure (HTTP)</span>
+        }
+      </div>
+
+      <div class="cert-row">
+        <span class="cert-label">Domain</span>
+        <span class="cert-value">{{ cert.domain || '—' }}</span>
+      </div>
+
+      @if (cert.status !== 'http') {
+        <div class="cert-row">
+          <span class="cert-label">Subject</span>
+          <span class="cert-value">{{ cert.subject || '—' }}</span>
+        </div>
+        <div class="cert-row">
+          <span class="cert-label">Issuer</span>
+          <span class="cert-value">{{ cert.issuer || '—' }}</span>
+        </div>
+        @if (cert.altNames.length > 0) {
+          <div class="cert-row">
+            <span class="cert-label">Alt Names</span>
+            <span class="cert-value">{{ cert.altNames.join(', ') }}</span>
+          </div>
+        }
+        @if (cert.details) {
+          <div class="cert-row">
+            <span class="cert-label">Details</span>
+            <span class="cert-value">{{ cert.details }}</span>
+          </div>
+        }
+      }
+    </div>
+  </div>
+</div>

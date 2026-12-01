@@ -837,10 +837,16 @@ pub fn check_tls_certificate(url: String) -> TlsCheckResult {
     let output = Command::new("sh")
         .arg("-c")
         .arg(format!(
-            "echo | openssl s_client -connect {} -servername {} 2>/dev/null | openssl x509 -noout -subject -issuer -ext subjectAltName",
+            "echo | openssl s_client -connect {} -servername {} 2>/dev/null | openssl x509 -noout -subject -issuer -dates -ext subjectAltName",
             target, host
         ))
         .output();
+
+    let mut valid_subject = String::new();
+    let mut valid_issuer = String::new();
+    let mut valid_alt_names = Vec::new();
+    let mut not_before = String::new();
+    let mut not_after = String::new();
 
     if let Ok(out) = output {
         let stdout = String::from_utf8_lossy(&out.stdout).to_string();
@@ -858,6 +864,10 @@ pub fn check_tls_certificate(url: String) -> TlsCheckResult {
                     }
                 } else if trimmed.starts_with("issuer=") {
                     issuer = trimmed.trim_start_matches("issuer=").trim().to_string();
+                } else if let Some(nb) = trimmed.strip_prefix("notBefore=") {
+                    not_before = nb.trim().to_string();
+                } else if let Some(na) = trimmed.strip_prefix("notAfter=") {
+                    not_after = na.trim().to_string();
                 } else if trimmed.starts_with("DNS:") || trimmed.contains("DNS:") {
                     for part in trimmed.split(',') {
                         let p = part.trim();
@@ -901,17 +911,27 @@ pub fn check_tls_certificate(url: String) -> TlsCheckResult {
                     ),
                 };
             }
+
+            valid_subject = subject;
+            valid_issuer = issuer;
+            valid_alt_names = alt_names;
         }
     }
+
+    let validity_details = if !not_before.is_empty() || !not_after.is_empty() {
+        format!("Valid from {} until {}", not_before, not_after)
+    } else {
+        String::new()
+    };
 
     TlsCheckResult {
         is_valid: true,
         error_code: String::new(),
         domain: host,
-        certificate_subject: String::new(),
-        certificate_issuer: String::new(),
-        alt_names: Vec::new(),
-        details: String::new(),
+        certificate_subject: valid_subject,
+        certificate_issuer: valid_issuer,
+        alt_names: valid_alt_names,
+        details: validity_details,
     }
 }
 

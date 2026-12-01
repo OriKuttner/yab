@@ -11,6 +11,7 @@ import {
   BookmarkItem,
   BookmarksModalComponent,
 } from "./bookmarks/bookmarks-modal.component";
+import { CertInfo, CertModalComponent } from "./security/cert-modal.component";
 
 export interface Tab {
   id: string;
@@ -79,7 +80,7 @@ export interface DownloadItem {
 @Component({
   selector: "app-root",
   standalone: true,
-  imports: [CommonModule, FormsModule, SettingsModalComponent, BookmarksModalComponent],
+  imports: [CommonModule, FormsModule, SettingsModalComponent, BookmarksModalComponent, CertModalComponent],
   templateUrl: "./app.component.html",
   styleUrl: "./app.component.css",
 })
@@ -106,6 +107,23 @@ export class AppComponent {
   });
   toastMessage = signal<string | null>(null);
   private toastTimeout: any = null;
+
+  // Security / Certificate modal state
+  certModalInfo = signal<CertInfo | null>(null);
+  bypassedInsecureHosts = signal<Set<string>>(new Set());
+  securityState = computed<"https" | "http" | "insecure" | "none">(() => {
+    const url = this.activeTab()?.url || "";
+    if (!url) return "none";
+    if (url.startsWith("http://")) return "http";
+    if (url.startsWith("https://")) {
+      try {
+        const host = new URL(url).hostname.toLowerCase();
+        if (this.bypassedInsecureHosts().has(host)) return "insecure";
+      } catch (_e) {}
+      return "https";
+    }
+    return "none";
+  });
 
   // UI state
   urlInputValue = signal<string>("");
@@ -375,7 +393,8 @@ export class AppComponent {
       this.isDrawerOpen() ||
       this.isInputFocused() ||
       this.isSettingsOpen() ||
-      this.isBookmarksOpen()
+      this.isBookmarksOpen() ||
+      !!this.certModalInfo()
     ) {
       return;
     }
@@ -386,7 +405,8 @@ export class AppComponent {
         !this.isDrawerOpen() &&
         !this.isInputFocused() &&
         !this.isSettingsOpen() &&
-        !this.isBookmarksOpen()
+        !this.isBookmarksOpen() &&
+        !this.certModalInfo()
       ) {
         if (this.hasFloatingPanel()) {
           // Keep the overlay visible for the floating panel (e.g. Find bar),
@@ -1110,7 +1130,8 @@ export class AppComponent {
         !this.isHoveringTop() &&
         !this.hasFloatingPanel() &&
         !this.isSettingsOpen() &&
-        !this.isBookmarksOpen()
+        !this.isBookmarksOpen() &&
+        !this.certModalInfo()
       ) {
         try {
           const { invoke } = await import("@tauri-apps/api/core");
@@ -1780,5 +1801,65 @@ export class AppComponent {
     } catch (e) {
       console.error("Failed to delete bookmark folder:", e);
     }
+  }
+
+  // --- Security / Certificate Viewer ---
+  async openCertModal() {
+    const url = this.activeTab()?.url || "";
+    if (!url) return;
+    this.clearAutoHideTimer();
+    this.isMenuOpen.set(false);
+    this.isDrawerOpen.set(false);
+
+    const state = this.securityState();
+    let domain = "";
+    try {
+      domain = new URL(url).hostname;
+    } catch (_e) {}
+
+    if (state === "http") {
+      this.certModalInfo.set({
+        status: "http",
+        domain,
+        subject: "",
+        issuer: "",
+        altNames: [],
+        details: "",
+      });
+    } else {
+      try {
+        const { invoke } = await import("@tauri-apps/api/core");
+        const res = await invoke<TlsCheckResult>("check_tls_certificate", { url });
+        this.certModalInfo.set({
+          status: state === "insecure" ? "insecure" : "https",
+          domain: res.domain || domain,
+          subject: res.certificate_subject,
+          issuer: res.certificate_issuer,
+          altNames: res.alt_names || [],
+          details: res.details,
+        });
+      } catch (_e) {
+        this.certModalInfo.set({
+          status: state === "insecure" ? "insecure" : "https",
+          domain,
+          subject: "",
+          issuer: "",
+          altNames: [],
+          details: "",
+        });
+      }
+    }
+
+    this.cdr.detectChanges();
+    try {
+      const { invoke } = await import("@tauri-apps/api/core");
+      await invoke("show_overlay", { mode: "full" });
+    } catch (_e) {}
+  }
+
+  async closeCertModal() {
+    this.certModalInfo.set(null);
+    this.cdr.detectChanges();
+    await this.closeDrawerAndHide();
   }
 }
