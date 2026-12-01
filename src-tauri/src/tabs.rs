@@ -23,6 +23,7 @@ pub static OVERLAY_MODE: AtomicU8 = AtomicU8::new(OVERLAY_MODE_FULL);
 
 const DEFAULT_URL_BAR_OVERLAY_HEIGHT: usize = 52;
 static OVERLAY_URL_BAR_HEIGHT: AtomicUsize = AtomicUsize::new(DEFAULT_URL_BAR_OVERLAY_HEIGHT);
+static IS_FULLSCREEN: AtomicBool = AtomicBool::new(false);
 
 #[cfg(target_os = "linux")]
 pub fn configure_persistent_cookies(mgr: &webkit2gtk::WebsiteDataManager) {
@@ -266,19 +267,31 @@ pub fn show_overlay_url_bar_only(app: &AppHandle, focus: bool) {
     present_overlay_window(app, focus, None);
 }
 
-/// Shows the floating URL bar / top overlay strip expanded to a specific height (e.g. for password prompts).
+/// Shows the floating URL bar / top overlay strip expanded to a specific height (e.g. for password prompts or find bar).
 pub fn show_overlay_url_bar_with_height(app: &AppHandle, height: f64, focus: bool) {
+    show_overlay_url_bar_with_height_and_time(app, height, focus, None);
+}
+
+pub fn show_overlay_url_bar_with_height_and_time(
+    app: &AppHandle,
+    height: f64,
+    focus: bool,
+    timestamp: Option<u32>,
+) {
     let target_h = (height.round() as usize).max(DEFAULT_URL_BAR_OVERLAY_HEIGHT);
     OVERLAY_URL_BAR_HEIGHT.store(target_h, Ordering::SeqCst);
     if OVERLAY_MODE.load(Ordering::SeqCst) != OVERLAY_MODE_FULL {
         OVERLAY_MODE.store(OVERLAY_MODE_URL_BAR, Ordering::SeqCst);
     }
     sync_overlay_geometry(app);
-    present_overlay_window(app, focus, None);
+    present_overlay_window(app, focus, timestamp);
 }
 
 /// Triggered from native GTK mouse hover at y <= 4: shows the bar without stealing input focus.
 pub fn show_overlay_url_bar_from_hover(app: &AppHandle) {
+    if IS_FULLSCREEN.load(Ordering::SeqCst) {
+        return;
+    }
     if OVERLAY_MODE.load(Ordering::SeqCst) != OVERLAY_MODE_HIDDEN {
         return;
     }
@@ -298,6 +311,9 @@ pub fn show_overlay_url_bar_from_hover(app: &AppHandle) {
 /// Triggered from native GTK mouse hover in the top-left corner (x <= 12, y <= 12):
 /// uses the exact same overlay reveal path as Ctrl+T (with X11 event timestamp).
 pub fn show_overlay_drawer_from_hover(app: &AppHandle, timestamp: Option<u32>) {
+    if IS_FULLSCREEN.load(Ordering::SeqCst) {
+        return;
+    }
     if OVERLAY_MODE.load(Ordering::SeqCst) == OVERLAY_MODE_FULL {
         return;
     }
@@ -361,12 +377,122 @@ pub fn hide_overlay_window(app: &AppHandle) {
     }
 }
 
+#[cfg(target_os = "linux")]
+#[derive(serde::Serialize, Clone)]
+#[serde(rename_all = "camelCase")]
+struct TabNavStatePayload {
+    tab_id: String,
+    can_go_back: bool,
+    can_go_forward: bool,
+}
+
+#[cfg(target_os = "linux")]
+#[derive(serde::Serialize, Clone)]
+#[serde(rename_all = "camelCase")]
+struct TabZoomPayload {
+    tab_id: String,
+    zoom_percent: i32,
+}
+
+#[cfg(target_os = "linux")]
+fn emit_nav_state(app: &AppHandle, tab_id: &str, webview: &webkit2gtk::WebView) {
+    if let Some(overlay) = app.get_webview_window("overlay") {
+        let _ = overlay.emit(
+            "tab-nav-state-changed",
+            TabNavStatePayload {
+                tab_id: tab_id.to_string(),
+                can_go_back: webview.can_go_back(),
+                can_go_forward: webview.can_go_forward(),
+            },
+        );
+    }
+}
+
+pub fn go_back_active_tab(app: &AppHandle, tab_id: Option<&str>) {
+    if let Some(wv) = get_active_tab_webview(app, tab_id) {
+        #[cfg(target_os = "linux")]
+        {
+            use webkit2gtk::WebViewExt;
+            let app_clone = app.clone();
+            let id_clone = wv.label().to_string();
+            let _ = wv.with_webview(move |platform_webview| {
+                let inner = platform_webview.inner();
+                if inner.can_go_back() {
+                    inner.go_back();
+                }
+                emit_nav_state(&app_clone, &id_clone, &inner);
+            });
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            let _ = wv.eval("window.history.back()");
+        }
+    }
+}
+
+pub fn go_forward_active_tab(app: &AppHandle, tab_id: Option<&str>) {
+    if let Some(wv) = get_active_tab_webview(app, tab_id) {
+        #[cfg(target_os = "linux")]
+        {
+            use webkit2gtk::WebViewExt;
+            let app_clone = app.clone();
+            let id_clone = wv.label().to_string();
+            let _ = wv.with_webview(move |platform_webview| {
+                let inner = platform_webview.inner();
+                if inner.can_go_forward() {
+                    inner.go_forward();
+                }
+                emit_nav_state(&app_clone, &id_clone, &inner);
+            });
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            let _ = wv.eval("window.history.forward()");
+        }
+    }
+}
+
+pub fn print_active_tab(app: &AppHandle, tab_id: Option<&str>) {
+    if let Some(wv) = get_active_tab_webview(app, tab_id) {
+        #[cfg(target_os = "linux")]
+        {
+            use webkit2gtk::PrintOperationExt;
+            let app_clone = app.clone();
+            let _ = wv.with_webview(move |platform_webview| {
+                let inner = platform_webview.inner();
+                let print_op = webkit2gtk::PrintOperation::new(&inner);
+                let parent_win = app_clone
+                    .get_window("main")
+                    .and_then(|m| m.gtk_window().ok());
+                print_op.run_dialog(parent_win.as_ref());
+            });
+        }
+        #[cfg(not(target_os = "linux"))]
+        {
+            let _ = wv.eval("window.print()");
+        }
+    }
+}
+
+pub fn toggle_fullscreen_internal(app: &AppHandle) {
+    if let Some(main) = app.get_window("main") {
+        let next = !main.is_fullscreen().unwrap_or(false);
+        IS_FULLSCREEN.store(next, Ordering::SeqCst);
+        if next {
+            hide_overlay_window(app);
+        }
+        let _ = main.set_fullscreen(next);
+    }
+}
+
 pub fn zoom_active_tab(app: &AppHandle, tab_id: Option<&str>, action: &str) {
     if let Some(wv) = get_active_tab_webview(app, tab_id) {
         #[cfg(target_os = "linux")]
         {
             use webkit2gtk::WebViewExt;
             let act = action.to_string();
+            let app_clone = app.clone();
+            let id_clone = wv.label().to_string();
             let _ = wv.with_webview(move |platform_webview| {
                 let inner = platform_webview.inner();
                 let current = inner.zoom_level();
@@ -377,6 +503,16 @@ pub fn zoom_active_tab(app: &AppHandle, tab_id: Option<&str>, action: &str) {
                     _ => current,
                 };
                 inner.set_zoom_level(next);
+                let zoom_percent = (next * 100.0).round() as i32;
+                if let Some(overlay) = app_clone.get_webview_window("overlay") {
+                    let _ = overlay.emit(
+                        "tab-zoom-changed",
+                        TabZoomPayload {
+                            tab_id: id_clone,
+                            zoom_percent,
+                        },
+                    );
+                }
             });
         }
     }
@@ -430,6 +566,95 @@ pub fn handle_gtk_key_press(app: &AppHandle, event: &gdk::EventKey) -> glib::Pro
             || base_keyval.map_or(false, |bk| vals.contains(&bk))
             || hw_codes.contains(&hw)
     };
+
+    // F11 => Toggle Fullscreen
+    if !is_ctrl && !is_shift && !is_alt && keyval == keys::F11 {
+        toggle_fullscreen_internal(app);
+        return glib::Propagation::Stop;
+    }
+
+    // Alt + Left => Navigate Back
+    if is_alt && !is_ctrl && !is_shift && keyval == keys::Left {
+        go_back_active_tab(app, None);
+        return glib::Propagation::Stop;
+    }
+
+    // Alt + Right => Navigate Forward
+    if is_alt && !is_ctrl && !is_shift && keyval == keys::Right {
+        go_forward_active_tab(app, None);
+        return glib::Propagation::Stop;
+    }
+
+    // Ctrl + F => Open Find in Page bar
+    if is_ctrl && !is_shift && !is_alt && matches(&[keys::f, keys::F], &[41]) {
+        show_overlay_url_bar_with_height_and_time(app, 118.0, true, ts);
+        if let Some(overlay) = app.get_webview_window("overlay") {
+            let _ = overlay.emit("open-find-bar", ());
+        }
+        return glib::Propagation::Stop;
+    }
+
+    // Ctrl + P => Native Print / Save as PDF
+    if is_ctrl && !is_shift && !is_alt && matches(&[keys::p, keys::P], &[33]) {
+        print_active_tab(app, None);
+        return glib::Propagation::Stop;
+    }
+
+    // Ctrl + W => Close active tab
+    if is_ctrl && !is_shift && !is_alt && matches(&[keys::w, keys::W], &[25]) {
+        if let Some(overlay) = app.get_webview_window("overlay") {
+            let _ = overlay.emit("close-active-tab", ());
+        }
+        return glib::Propagation::Stop;
+    }
+
+    // Ctrl + Alt + T => Reopen most recently closed tab
+    if is_ctrl && is_alt && !is_shift && matches(&[keys::t, keys::T], &[28]) {
+        if let Some(overlay) = app.get_webview_window("overlay") {
+            let _ = overlay.emit("reopen-closed-tab", ());
+        }
+        return glib::Propagation::Stop;
+    }
+
+    // Ctrl + Shift + Tab / Ctrl + Tab => Cycle tabs
+    if is_ctrl && !is_alt && (keyval == keys::Tab || keyval == keys::ISO_Left_Tab) {
+        let delta: i32 = if is_shift || keyval == keys::ISO_Left_Tab { -1 } else { 1 };
+        if let Some(overlay) = app.get_webview_window("overlay") {
+            let _ = overlay.emit("cycle-tab", delta);
+        }
+        return glib::Propagation::Stop;
+    }
+
+    // Ctrl + 1..9 => Jump directly to tab by index (Ctrl+9 selects last tab)
+    if is_ctrl && !is_shift && !is_alt {
+        let digit_index: Option<usize> = if matches(&[keys::_1], &[10]) {
+            Some(0)
+        } else if matches(&[keys::_2], &[11]) {
+            Some(1)
+        } else if matches(&[keys::_3], &[12]) {
+            Some(2)
+        } else if matches(&[keys::_4], &[13]) {
+            Some(3)
+        } else if matches(&[keys::_5], &[14]) {
+            Some(4)
+        } else if matches(&[keys::_6], &[15]) {
+            Some(5)
+        } else if matches(&[keys::_7], &[16]) {
+            Some(6)
+        } else if matches(&[keys::_8], &[17]) {
+            Some(7)
+        } else if matches(&[keys::_9], &[18]) {
+            Some(8)
+        } else {
+            None
+        };
+        if let Some(idx) = digit_index {
+            if let Some(overlay) = app.get_webview_window("overlay") {
+                let _ = overlay.emit("select-tab-index", idx);
+            }
+            return glib::Propagation::Stop;
+        }
+    }
 
     // Ctrl + Shift + R or Ctrl + F5 => Hard reload (bypass cache)
     if (is_ctrl && is_shift && matches(&[keys::r, keys::R], &[27]))
@@ -1241,11 +1466,65 @@ pub fn open_tab(app: AppHandle, url: String, tab_id: Option<String>) -> Result<S
     #[cfg(target_os = "linux")]
     update_main_window_icon(&app, None);
 
+    let new_tab_script = r#"
+        (function() {
+            if (window.__yabNewTabHooked) return;
+            window.__yabNewTabHooked = true;
+            document.addEventListener('click', function(e) {
+                var target = e.target;
+                while (target && target !== document) {
+                    if (target.tagName === 'A' && target.getAttribute('target') === '_blank' && target.href) {
+                        e.preventDefault();
+                        e.stopPropagation();
+                        window.location.href = 'yab-new-tab://open?url=' + encodeURIComponent(target.href);
+                        return;
+                    }
+                    target = target.parentElement;
+                }
+            }, true);
+            var origOpen = window.open;
+            window.open = function(url) {
+                if (url) {
+                    try {
+                        var resolved = new URL(url, window.location.href).href;
+                        window.location.href = 'yab-new-tab://open?url=' + encodeURIComponent(resolved);
+                        return null;
+                    } catch (_) {}
+                }
+                return origOpen ? origOpen.apply(this, arguments) : null;
+            };
+        })();
+    "#;
+
+    let app_for_new_window = app.clone();
+    let app_for_nav = app.clone();
     let tab_webview = main_window
         .add_child(
             WebviewBuilder::new(&tab_id, WebviewUrl::External(parsed_url))
                 .user_agent(&get_user_agent())
                 .initialization_script(auto_recovery_script)
+                .initialization_script(new_tab_script)
+                .on_navigation(move |url| {
+                    if url.scheme() == "yab-new-tab" {
+                        if let Some((_, target_url)) = url.query_pairs().find(|(k, _)| k == "url") {
+                            let target = target_url.into_owned();
+                            if !target.is_empty() {
+                                if let Some(overlay) = app_for_nav.get_webview_window("overlay") {
+                                    let _ = overlay.emit("open-url-in-new-tab", target);
+                                }
+                            }
+                        }
+                        return false;
+                    }
+                    true
+                })
+                .on_new_window(move |url, _features| {
+                    eprintln!("[YAB] on_new_window: {}", url);
+                    if let Some(overlay) = app_for_new_window.get_webview_window("overlay") {
+                        let _ = overlay.emit("open-url-in-new-tab", url.to_string());
+                    }
+                    tauri::webview::NewWindowResponse::Deny
+                })
                 .auto_resize(),
             tauri::LogicalPosition::new(0.0, 0.0),
             tauri::LogicalSize::new(log_width, log_height),
@@ -1490,6 +1769,7 @@ pub fn open_tab(app: AppHandle, url: String, tab_id: Option<String>) -> Result<S
             let app_for_uri = app_handle.clone();
             let id_for_uri = tab_id_for_wv.clone();
             wv.connect_uri_notify(move |webview| {
+                emit_nav_state(&app_for_uri, &id_for_uri, webview);
                 if let Some(uri) = webview.uri() {
                     let u = uri.to_string();
                     if !u.trim().is_empty() {
@@ -1511,6 +1791,7 @@ pub fn open_tab(app: AppHandle, url: String, tab_id: Option<String>) -> Result<S
             let app_for_load = app_handle.clone();
             let id_for_load = tab_id_for_wv.clone();
             wv.connect_load_changed(move |webview, load_event| {
+                emit_nav_state(&app_for_load, &id_for_load, webview);
                 let is_loading = !matches!(load_event, webkit2gtk::LoadEvent::Finished);
                 if let Some(overlay) = app_for_load.get_webview_window("overlay") {
                     let _ = overlay.emit(
@@ -1541,6 +1822,146 @@ pub fn open_tab(app: AppHandle, url: String, tab_id: Option<String>) -> Result<S
                         }
                         sync_webview_favicon(&app_for_load, &id_for_load, webview);
                     }
+                }
+            });
+
+            // Sync Find in Page match counts from WebKitGTK's FindController
+            #[derive(serde::Serialize, Clone)]
+            #[serde(rename_all = "camelCase")]
+            struct FindMatchesPayload {
+                tab_id: String,
+                match_count: u32,
+            }
+            if let Some(fc) = wv.find_controller() {
+                use webkit2gtk::FindControllerExt;
+
+                let app_for_find = app_handle.clone();
+                let id_for_find = tab_id_for_wv.clone();
+                fc.connect_counted_matches(move |_fc, count| {
+                    if let Some(overlay) = app_for_find.get_webview_window("overlay") {
+                        let _ = overlay.emit(
+                            "find-matches-updated",
+                            FindMatchesPayload {
+                                tab_id: id_for_find.clone(),
+                                match_count: count,
+                            },
+                        );
+                    }
+                });
+
+                let app_for_fail_find = app_handle.clone();
+                let id_for_fail_find = tab_id_for_wv.clone();
+                fc.connect_failed_to_find_text(move |_fc| {
+                    if let Some(overlay) = app_for_fail_find.get_webview_window("overlay") {
+                        let _ = overlay.emit(
+                            "find-matches-updated",
+                            FindMatchesPayload {
+                                tab_id: id_for_fail_find.clone(),
+                                match_count: 0,
+                            },
+                        );
+                    }
+                });
+            }
+
+            // HTML5 Fullscreen video support (YouTube, Vimeo, etc.)
+            let app_for_enter_fs = app_handle.clone();
+            wv.connect_enter_fullscreen(move |_wv| {
+                IS_FULLSCREEN.store(true, Ordering::SeqCst);
+                hide_overlay_window(&app_for_enter_fs);
+                if let Some(main) = app_for_enter_fs.get_window("main") {
+                    let _ = main.set_fullscreen(true);
+                }
+                false
+            });
+            let app_for_leave_fs = app_handle.clone();
+            wv.connect_leave_fullscreen(move |_wv| {
+                IS_FULLSCREEN.store(false, Ordering::SeqCst);
+                if let Some(main) = app_for_leave_fs.get_window("main") {
+                    let _ = main.set_fullscreen(false);
+                }
+                false
+            });
+
+            // Link Hover Preview status pill (Shadow-DOM isolated, pointer-events: none)
+            {
+                let last_href = std::rc::Rc::new(std::cell::RefCell::new(String::new()));
+                let app_for_hover = app_handle.clone();
+                let id_for_hover = tab_id_for_wv.clone();
+                wv.connect_mouse_target_changed(move |_wv, hit_test_result, _modifiers| {
+                    use webkit2gtk::HitTestResultExt;
+                    let next_href = if hit_test_result.context_is_link() {
+                        hit_test_result
+                            .link_uri()
+                            .map(|u| u.to_string())
+                            .unwrap_or_default()
+                    } else {
+                        String::new()
+                    };
+
+                    if *last_href.borrow() == next_href {
+                        return;
+                    }
+                    *last_href.borrow_mut() = next_href.clone();
+
+                    if let (Some(tauri_wv), Ok(href_json)) = (
+                        app_for_hover.get_webview(&id_for_hover),
+                        serde_json::to_string(&next_href),
+                    ) {
+                        let script = format!(
+                            r#"(function(){{
+                                var url = {href_json};
+                                var root = document.documentElement;
+                                if (!root) return;
+                                var host = document.getElementById('__vector_link_preview_host');
+                                if (!url) {{
+                                    if (host && host.__vectorPill) host.__vectorPill.style.display = 'none';
+                                    return;
+                                }}
+                                if (!host) {{
+                                    host = document.createElement('div');
+                                    host.id = '__vector_link_preview_host';
+                                    host.style.cssText = 'all:initial;position:fixed;left:6px;bottom:6px;z-index:2147483647;pointer-events:none;';
+                                    var shadow = host.attachShadow({{ mode: 'closed' }});
+                                    var pill = document.createElement('div');
+                                    pill.style.cssText = 'display:none;max-width:58vw;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;background:rgba(15,23,42,0.9);color:#f8fafc;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,sans-serif;font-size:11.5px;line-height:1.4;padding:3px 9px;border-radius:6px;box-shadow:0 2px 8px rgba(0,0,0,0.22);border:1px solid rgba(255,255,255,0.1);direction:ltr;text-align:left;';
+                                    shadow.appendChild(pill);
+                                    host.__vectorPill = pill;
+                                    root.appendChild(host);
+                                }}
+                                if (host.__vectorPill) {{
+                                    host.__vectorPill.textContent = url;
+                                    host.__vectorPill.style.display = 'block';
+                                }}
+                            }})();"#,
+                            href_json = href_json
+                        );
+                        let _ = tauri_wv.eval(&script);
+                    }
+                });
+            }
+
+            // Mouse side buttons (X11 Button 8 = Back, Button 9 = Forward)
+            wv.add_events(gdk::EventMask::BUTTON_PRESS_MASK);
+            let app_for_btn = app_handle.clone();
+            let id_for_btn = tab_id_for_wv.clone();
+            wv.connect_button_press_event(move |webview, event| {
+                match event.button() {
+                    8 => {
+                        if webview.can_go_back() {
+                            webview.go_back();
+                            emit_nav_state(&app_for_btn, &id_for_btn, webview);
+                        }
+                        glib::Propagation::Stop
+                    }
+                    9 => {
+                        if webview.can_go_forward() {
+                            webview.go_forward();
+                            emit_nav_state(&app_for_btn, &id_for_btn, webview);
+                        }
+                        glib::Propagation::Stop
+                    }
+                    _ => glib::Propagation::Proceed,
                 }
             });
 
@@ -1633,21 +2054,33 @@ pub fn open_tab(app: AppHandle, url: String, tab_id: Option<String>) -> Result<S
                 false
             });
 
-            // Intercept target="_blank", window.open(), and middle-clicks to open in a new tab
-            let app_for_create = app_handle.clone();
-            wv.connect_create(move |_wv, navigation_action| {
-                use webkit2gtk::URIRequestExt;
-                if let Some(req) = navigation_action.request() {
-                    if let Some(uri) = req.uri() {
-                        let url_str = uri.to_string();
-                        if !url_str.is_empty() {
-                            if let Some(overlay) = app_for_create.get_webview_window("overlay") {
-                                let _ = overlay.emit("open-url-in-new-tab", url_str);
+            // Never block popups / window.open() by default
+            use webkit2gtk::SettingsExt;
+            if let Some(settings) = WebViewExt::settings(&wv) {
+                settings.set_javascript_can_open_windows_automatically(true);
+            }
+
+            // Intercept target="_blank" / new window actions via decide_policy
+            let app_for_policy = app_handle.clone();
+            wv.connect_decide_policy(move |_wv, decision, decision_type| {
+                if decision_type == webkit2gtk::PolicyDecisionType::NewWindowAction {
+                    use webkit2gtk::{NavigationPolicyDecisionExt, PolicyDecisionExt, URIRequestExt};
+                    if let Some(nav_decision) = decision.downcast_ref::<webkit2gtk::NavigationPolicyDecision>() {
+                        if let Some(nav_action) = nav_decision.navigation_action() {
+                            if let Some(uri) = nav_action.request().and_then(|req| req.uri()) {
+                                let url_str = uri.to_string();
+                                if !url_str.is_empty() {
+                                    if let Some(overlay) = app_for_policy.get_webview_window("overlay") {
+                                        let _ = overlay.emit("open-url-in-new-tab", url_str);
+                                    }
+                                    decision.ignore();
+                                    return true;
+                                }
                             }
                         }
                     }
                 }
-                None
+                false
             });
         });
     }
@@ -1696,6 +2129,17 @@ pub fn switch_tab(app: AppHandle, tab_id: String) -> Result<(), String> {
                         update_main_window_title(&app_clone, title.as_deref());
                         update_main_window_icon(&app_clone, None);
                         sync_webview_favicon(&app_clone, &id_clone, &inner);
+                        emit_nav_state(&app_clone, &id_clone, &inner);
+                        let zoom_percent = (inner.zoom_level() * 100.0).round() as i32;
+                        if let Some(overlay) = app_clone.get_webview_window("overlay") {
+                            let _ = overlay.emit(
+                                "tab-zoom-changed",
+                                TabZoomPayload {
+                                    tab_id: id_clone,
+                                    zoom_percent,
+                                },
+                            );
+                        }
                     });
                 }
             } else {
@@ -1723,6 +2167,102 @@ pub fn navigate_tab(app: AppHandle, tab_id: String, url: String) -> Result<(), S
         // New empty tab has no webview yet: create a dedicated child webview for this tab_id
         open_tab(app.clone(), url, Some(tab_id))?;
     }
+    Ok(())
+}
+
+#[tauri::command]
+pub fn go_back(app: AppHandle, tab_id: Option<String>) -> Result<(), String> {
+    go_back_active_tab(&app, tab_id.as_deref());
+    Ok(())
+}
+
+#[tauri::command]
+pub fn go_forward(app: AppHandle, tab_id: Option<String>) -> Result<(), String> {
+    go_forward_active_tab(&app, tab_id.as_deref());
+    Ok(())
+}
+
+#[tauri::command]
+pub fn find_in_page(app: AppHandle, tab_id: Option<String>, query: String) -> Result<(), String> {
+    if let Some(wv) = get_active_tab_webview(&app, tab_id.as_deref()) {
+        #[cfg(target_os = "linux")]
+        {
+            use webkit2gtk::{FindControllerExt, FindOptions, WebViewExt};
+            let q = query;
+            let _ = wv.with_webview(move |platform_webview| {
+                let inner = platform_webview.inner();
+                if let Some(fc) = inner.find_controller() {
+                    if q.is_empty() {
+                        fc.search_finish();
+                    } else {
+                        let opts = (FindOptions::CASE_INSENSITIVE | FindOptions::WRAP_AROUND).bits();
+                        fc.search(&q, opts, 1000);
+                        fc.count_matches(&q, opts, 1000);
+                    }
+                }
+            });
+        }
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub fn find_next(app: AppHandle, tab_id: Option<String>) -> Result<(), String> {
+    if let Some(wv) = get_active_tab_webview(&app, tab_id.as_deref()) {
+        #[cfg(target_os = "linux")]
+        {
+            use webkit2gtk::{FindControllerExt, WebViewExt};
+            let _ = wv.with_webview(|platform_webview| {
+                if let Some(fc) = platform_webview.inner().find_controller() {
+                    fc.search_next();
+                }
+            });
+        }
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub fn find_previous(app: AppHandle, tab_id: Option<String>) -> Result<(), String> {
+    if let Some(wv) = get_active_tab_webview(&app, tab_id.as_deref()) {
+        #[cfg(target_os = "linux")]
+        {
+            use webkit2gtk::{FindControllerExt, WebViewExt};
+            let _ = wv.with_webview(|platform_webview| {
+                if let Some(fc) = platform_webview.inner().find_controller() {
+                    fc.search_previous();
+                }
+            });
+        }
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub fn clear_find_in_page(app: AppHandle, tab_id: Option<String>) -> Result<(), String> {
+    if let Some(wv) = get_active_tab_webview(&app, tab_id.as_deref()) {
+        #[cfg(target_os = "linux")]
+        {
+            use webkit2gtk::{FindControllerExt, WebViewExt};
+            let _ = wv.with_webview(|platform_webview| {
+                if let Some(fc) = platform_webview.inner().find_controller() {
+                    fc.search_finish();
+                }
+            });
+        }
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub fn print_tab(app: AppHandle, tab_id: Option<String>) -> Result<(), String> {
+    print_active_tab(&app, tab_id.as_deref());
+    Ok(())
+}
+
+#[tauri::command]
+pub fn toggle_fullscreen_window(app: AppHandle) -> Result<(), String> {
+    toggle_fullscreen_internal(&app);
     Ok(())
 }
 

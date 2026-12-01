@@ -30,12 +30,22 @@
       </button>
 
       <!-- Back / Forward / Reload -->
-      <button class="icon-btn" title="Back">
+      <button
+        class="icon-btn"
+        title="Back (Alt+Left)"
+        [disabled]="!activeTab()?.canGoBack"
+        (click)="goBack()"
+      >
         <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
           <polyline points="15 18 9 12 15 6"/>
         </svg>
       </button>
-      <button class="icon-btn" title="Forward">
+      <button
+        class="icon-btn"
+        title="Forward (Alt+Right)"
+        [disabled]="!activeTab()?.canGoForward"
+        (click)="goForward()"
+      >
         <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
           <polyline points="9 18 15 12 9 6"/>
         </svg>
@@ -158,8 +168,178 @@
         <span class="ai-sparkle">✦</span>
         <span>AI</span>
       </button>
+
+      <!-- Browser Menu Button (Right Side) -->
+      <div class="menu-anchor">
+        <button
+          class="icon-btn"
+          [class.active]="isMenuOpen()"
+          (click)="toggleMenu()"
+          title="Menu"
+          aria-label="Browser menu"
+        >
+          <svg width="17" height="17" viewBox="0 0 24 24" fill="currentColor">
+            <circle cx="12" cy="5" r="2"/>
+            <circle cx="12" cy="12" r="2"/>
+            <circle cx="12" cy="19" r="2"/>
+          </svg>
+        </button>
+
+        <!-- Browser Menu Dropdown -->
+        <div class="browser-menu" *ngIf="isMenuOpen()" (mousedown)="$event.stopPropagation()">
+          <button class="menu-item" (click)="createTabWithDrawer()">
+            <span class="menu-item-label">New Tab</span>
+            <span class="menu-item-shortcut">Ctrl+Shift+T</span>
+          </button>
+          <button
+            class="menu-item"
+            [disabled]="closedTabsStack().length === 0"
+            (click)="reopenClosedTab()"
+          >
+            <span class="menu-item-label">Reopen Closed Tab</span>
+            <span class="menu-item-shortcut">Ctrl+Alt+T</span>
+          </button>
+
+          <div class="menu-divider"></div>
+
+          <button
+            class="menu-item"
+            [disabled]="!hasActiveWebpage()"
+            (click)="openFindBar()"
+          >
+            <span class="menu-item-label">Find in Page...</span>
+            <span class="menu-item-shortcut">Ctrl+F</span>
+          </button>
+          <button
+            class="menu-item"
+            [disabled]="!hasActiveWebpage()"
+            (click)="printCurrentTab()"
+          >
+            <span class="menu-item-label">Print...</span>
+            <span class="menu-item-shortcut">Ctrl+P</span>
+          </button>
+          <button class="menu-item" (click)="toggleFullscreen()">
+            <span class="menu-item-label">Toggle Fullscreen</span>
+            <span class="menu-item-shortcut">F11</span>
+          </button>
+
+          <div class="menu-zoom-row">
+            <span class="menu-item-label">Zoom</span>
+            <div class="menu-zoom-controls">
+              <button
+                class="menu-zoom-btn"
+                [disabled]="!hasActiveWebpage()"
+                (click)="zoomCurrentTab('out')"
+                title="Zoom Out (Ctrl+-)"
+              >−</button>
+              <button
+                class="menu-zoom-reset"
+                [disabled]="!hasActiveWebpage()"
+                (click)="zoomCurrentTab('reset')"
+                title="Reset Zoom (Ctrl+0)"
+              >{{ zoomPercent() }}%</button>
+              <button
+                class="menu-zoom-btn"
+                [disabled]="!hasActiveWebpage()"
+                (click)="zoomCurrentTab('in')"
+                title="Zoom In (Ctrl++)"
+              >+</button>
+            </div>
+          </div>
+
+          <div class="menu-divider"></div>
+
+          <button class="menu-item" disabled title="Planned in next milestone">
+            <span class="menu-item-label">Bookmarks</span>
+            <span class="menu-soon-pill">Next</span>
+          </button>
+          <button class="menu-item" disabled title="Planned in next milestone">
+            <span class="menu-item-label">History</span>
+            <span class="menu-soon-pill">Next</span>
+          </button>
+          <button class="menu-item" disabled title="Planned in next milestone">
+            <span class="menu-item-label">Preferences</span>
+            <span class="menu-soon-pill">Next</span>
+          </button>
+
+          <div class="menu-divider"></div>
+
+          <button class="menu-item menu-item-danger" (click)="clearBrowsingData()">
+            <span class="menu-item-label">Clear Browsing Data</span>
+            <span class="menu-item-shortcut">Ctrl+Shift+Del</span>
+          </button>
+        </div>
+      </div>
     </div>
   </header>
+
+  <!-- Click-away backdrop for Browser Menu -->
+  <div class="menu-backdrop" *ngIf="isMenuOpen()" (click)="closeMenu()"></div>
+
+  <!-- Floating Find in Page Bar (Ctrl+F) -->
+  <div
+    class="find-bar"
+    [class.below-bar]="isUrlBarVisible()"
+    *ngIf="isFindBarOpen()"
+  >
+    <div class="find-input-wrap">
+      <svg class="find-search-icon" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+        <circle cx="11" cy="11" r="8"/>
+        <line x1="21" y1="21" x2="16.65" y2="16.65"/>
+      </svg>
+      <input
+        id="find-input"
+        type="text"
+        class="find-input"
+        autocomplete="off"
+        spellcheck="false"
+        aria-label="Find in page"
+        [ngModel]="findQuery()"
+        (ngModelChange)="onFindQueryChange($event)"
+        (keydown)="onFindKeydown($event)"
+      />
+      <span
+        class="find-count"
+        [class.no-matches]="findQuery().length > 0 && findMatchCount() === 0"
+        *ngIf="findQuery().length > 0 && findMatchCount() !== null"
+      >
+        {{ findMatchCount() === 0 ? '0' : findMatchCount() }}
+      </span>
+    </div>
+
+    <div class="find-controls">
+      <button
+        class="find-btn"
+        [disabled]="!findQuery()"
+        (click)="findPreviousMatch()"
+        title="Previous match (Shift+Enter)"
+      >
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <polyline points="18 15 12 9 6 15"/>
+        </svg>
+      </button>
+      <button
+        class="find-btn"
+        [disabled]="!findQuery()"
+        (click)="findNextMatch()"
+        title="Next match (Enter)"
+      >
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <polyline points="6 9 12 15 18 9"/>
+        </svg>
+      </button>
+      <button
+        class="find-btn"
+        (click)="closeFindBar()"
+        title="Close (Escape)"
+      >
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+          <line x1="18" y1="6" x2="6" y2="18"/>
+          <line x1="6" y1="6" x2="18" y2="18"/>
+        </svg>
+      </button>
+    </div>
+  </div>
 
   <!-- Floating Password Manager: Save Password Prompt -->
   <div

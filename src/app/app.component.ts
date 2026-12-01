@@ -8,6 +8,8 @@ export interface Tab {
   url: string;
   favicon?: string;
   isLoading?: boolean;
+  canGoBack?: boolean;
+  canGoForward?: boolean;
 }
 
 export interface TlsCheckResult {
@@ -50,6 +52,11 @@ export interface AutofillPrompt {
   accounts: CredentialSummary[];
 }
 
+export interface ClosedTabEntry {
+  url: string;
+  title: string;
+}
+
 @Component({
   selector: "app-root",
   standalone: true,
@@ -61,6 +68,7 @@ export class AppComponent {
   // Tabs state
   tabs = signal<Tab[]>([]);
   activeTabId = signal<string | null>(null);
+  closedTabsStack = signal<ClosedTabEntry[]>([]);
 
   // UI state
   urlInputValue = signal<string>("");
@@ -68,6 +76,13 @@ export class AppComponent {
   isHoveringTop = signal<boolean>(false);
   isInputFocused = signal<boolean>(false);
   isAiModeActive = signal<boolean>(false);
+  isMenuOpen = signal<boolean>(false);
+  zoomPercent = signal<number>(100);
+
+  // Find in Page state
+  isFindBarOpen = signal<boolean>(false);
+  findQuery = signal<string>("");
+  findMatchCount = signal<number | null>(null);
 
   // Omnibox Autocomplete state
   suggestions = signal<UrlSuggestion[]>([]);
@@ -102,9 +117,13 @@ export class AppComponent {
     return !!this.savePrompt() || !!this.autofillPrompt();
   });
 
+  hasFloatingPanel = computed(() => {
+    return this.hasPasswordPrompt() || this.isFindBarOpen() || this.isMenuOpen();
+  });
+
   // URL bar visibility logic:
   // If no active webpage (Start Screen / empty new tab / TLS error) -> ALWAYS visible!
-  // Otherwise -> Visible on top hover, focus, or when tab drawer is open.
+  // Otherwise -> Visible on top hover, focus, menu open, or when tab drawer is open.
   isUrlBarVisible = computed(() => {
     if (!this.hasActiveWebpage()) {
       return true;
@@ -112,7 +131,8 @@ export class AppComponent {
     return (
       this.isHoveringTop() ||
       this.isInputFocused() ||
-      this.isDrawerOpen()
+      this.isDrawerOpen() ||
+      this.isMenuOpen()
     );
   });
 
@@ -131,6 +151,24 @@ export class AppComponent {
       listen("overlay-unfocused", () => this.handleOverlayUnfocused());
       listen("open-tab-drawer", () => this.openDrawerFromShortcut());
       listen("new-tab-with-drawer", () => this.createTabWithDrawer());
+      listen("open-find-bar", () => this.openFindBar());
+      listen("close-active-tab", () => {
+        const currentId = this.activeTabId();
+        if (currentId) {
+          this.closeTab(currentId);
+        }
+      });
+      listen("reopen-closed-tab", () => this.reopenClosedTab());
+      listen<number>("cycle-tab", (event) => {
+        if (typeof event.payload === "number") {
+          this.cycleTab(event.payload);
+        }
+      });
+      listen<number>("select-tab-index", (event) => {
+        if (typeof event.payload === "number") {
+          this.selectTabByIndex(event.payload);
+        }
+      });
       listen<string>("open-url-in-new-tab", (event) => {
         if (typeof event.payload === "string" && event.payload.trim()) {
           this.createTab(event.payload.trim());
@@ -159,6 +197,32 @@ export class AppComponent {
             this.autofillPrompt.set(null);
             this.maybeHideAfterPromptDismiss();
           }
+        }
+      });
+      listen<{ tabId: string; canGoBack: boolean; canGoForward: boolean }>(
+        "tab-nav-state-changed",
+        (event) => {
+          const { tabId, canGoBack, canGoForward } = event.payload || {};
+          if (tabId) {
+            this.tabs.update((tabs) =>
+              tabs.map((tab) =>
+                tab.id === tabId ? { ...tab, canGoBack, canGoForward } : tab
+              )
+            );
+          }
+        }
+      );
+      listen<{ tabId: string; zoomPercent: number }>("tab-zoom-changed", (event) => {
+        const { tabId, zoomPercent } = event.payload || {};
+        if (tabId === this.activeTabId() && typeof zoomPercent === "number") {
+          this.zoomPercent.set(zoomPercent);
+        }
+      });
+      listen<{ tabId: string; matchCount: number }>("find-matches-updated", (event) => {
+        const { tabId, matchCount } = event.payload || {};
+        if (tabId === this.activeTabId() && this.isFindBarOpen() && this.findQuery().length > 0) {
+          this.findMatchCount.set(matchCount);
+          this.cdr.detectChanges();
         }
       });
       listen<{ tabId: string; isLoading: boolean }>("tab-loading-changed", (event) => {
@@ -218,7 +282,7 @@ export class AppComponent {
       !this.hasActiveWebpage() ||
       this.isDrawerOpen() ||
       this.isInputFocused() ||
-      this.hasPasswordPrompt()
+      this.hasFloatingPanel()
     ) {
       return;
     }
@@ -227,7 +291,7 @@ export class AppComponent {
         this.hasActiveWebpage() &&
         !this.isDrawerOpen() &&
         !this.isInputFocused() &&
-        !this.hasPasswordPrompt()
+        !this.hasFloatingPanel()
       ) {
         this.closeDrawerAndHide();
       }
@@ -236,17 +300,20 @@ export class AppComponent {
 
   private handleNativeTopHover() {
     this.isHoveringTop.set(true);
-    if (!this.isInputFocused() && !this.hasPasswordPrompt()) {
+    if (!this.isInputFocused() && !this.hasFloatingPanel()) {
       this.scheduleAutoHide(this.AUTO_HIDE_DELAY_MS);
+    } else if (this.hasFloatingPanel()) {
+      this.syncOverlayDropdownHeight();
     }
   }
 
   private handleOverlayUnfocused() {
     this.isInputFocused.set(false);
+    this.isMenuOpen.set(false);
     this.clearSuggestions();
     const input = document.getElementById("url-input") as HTMLInputElement;
     if (input) input.blur();
-    if (!this.hasPasswordPrompt()) {
+    if (!this.hasFloatingPanel()) {
       this.scheduleAutoHide(this.AUTO_HIDE_DELAY_MS);
     }
   }
@@ -254,6 +321,7 @@ export class AppComponent {
   private openDrawerFromShortcut() {
     this.clearAutoHideTimer();
     this.clearSuggestions();
+    this.isMenuOpen.set(false);
     this.isHoveringTop.set(true);
     this.isDrawerOpen.set(true);
     this.cdr.detectChanges();
@@ -284,6 +352,75 @@ export class AppComponent {
     const shift = event.shiftKey;
     const alt = event.altKey;
     const code = event.code;
+
+    // F11 -> Toggle Fullscreen
+    if (!ctrl && !shift && !alt && code === "F11") {
+      event.preventDefault();
+      this.toggleFullscreen();
+      return;
+    }
+
+    // Alt+Left -> Back
+    if (alt && !ctrl && !shift && code === "ArrowLeft") {
+      event.preventDefault();
+      this.goBack();
+      return;
+    }
+
+    // Alt+Right -> Forward
+    if (alt && !ctrl && !shift && code === "ArrowRight") {
+      event.preventDefault();
+      this.goForward();
+      return;
+    }
+
+    // Ctrl+F -> Find in Page
+    if (ctrl && !shift && !alt && code === "KeyF") {
+      event.preventDefault();
+      this.openFindBar();
+      return;
+    }
+
+    // Ctrl+P -> Print / Save as PDF
+    if (ctrl && !shift && !alt && code === "KeyP") {
+      event.preventDefault();
+      this.printCurrentTab();
+      return;
+    }
+
+    // Ctrl+W -> Close active tab
+    if (ctrl && !shift && !alt && code === "KeyW") {
+      event.preventDefault();
+      const currentId = this.activeTabId();
+      if (currentId) {
+        this.closeTab(currentId);
+      }
+      return;
+    }
+
+    // Ctrl+Alt+T -> Reopen most recently closed tab
+    if (ctrl && alt && !shift && code === "KeyT") {
+      event.preventDefault();
+      this.reopenClosedTab();
+      return;
+    }
+
+    // Ctrl+Tab / Ctrl+Shift+Tab -> Cycle tabs
+    if (ctrl && !alt && code === "Tab") {
+      event.preventDefault();
+      this.cycleTab(shift ? -1 : 1);
+      return;
+    }
+
+    // Ctrl+1..9 -> Jump to tab by index
+    if (ctrl && !shift && !alt && code.startsWith("Digit")) {
+      const digit = parseInt(code.slice(5), 10);
+      if (digit >= 1 && digit <= 9) {
+        event.preventDefault();
+        this.selectTabByIndex(digit - 1);
+        return;
+      }
+    }
 
     // Ctrl+Shift+T -> Open Tab Drawer, create a new tab, and focus address bar
     if (ctrl && shift && !alt && code === "KeyT") {
@@ -362,20 +499,32 @@ export class AppComponent {
       return;
     }
 
-    // Escape -> Close suggestions, password prompts, or floating bar/drawer
-    if (code === "Escape" && this.hasActiveWebpage()) {
-      event.preventDefault();
-      if (this.suggestions().length > 0) {
-        this.clearSuggestions();
+    // Escape -> Close menu, find bar, suggestions, password prompts, or floating bar/drawer
+    if (code === "Escape") {
+      if (this.isMenuOpen()) {
+        event.preventDefault();
+        this.closeMenu();
         return;
       }
-      if (this.hasPasswordPrompt()) {
-        this.savePrompt.set(null);
-        this.autofillPrompt.set(null);
-        this.maybeHideAfterPromptDismiss();
+      if (this.isFindBarOpen()) {
+        event.preventDefault();
+        this.closeFindBar();
         return;
       }
-      this.closeDrawerAndHide();
+      if (this.hasActiveWebpage()) {
+        event.preventDefault();
+        if (this.suggestions().length > 0) {
+          this.clearSuggestions();
+          return;
+        }
+        if (this.hasPasswordPrompt()) {
+          this.savePrompt.set(null);
+          this.autofillPrompt.set(null);
+          this.maybeHideAfterPromptDismiss();
+          return;
+        }
+        this.closeDrawerAndHide();
+      }
     }
   }
 
@@ -534,8 +683,12 @@ export class AppComponent {
 
     let height = 52;
     const list = this.suggestions();
-    if (this.isInputFocused() && list.length > 0) {
+    if (this.isMenuOpen()) {
+      height = 460;
+    } else if (this.isInputFocused() && list.length > 0) {
       height = Math.min(440, 56 + list.length * 50 + 20);
+    } else if (this.isFindBarOpen()) {
+      height = this.isUrlBarVisible() ? 124 : 84;
     } else if (this.savePrompt()) {
       height = this.isUrlBarVisible() ? 240 : 200;
     } else if (this.autofillPrompt()) {
@@ -556,15 +709,206 @@ export class AppComponent {
       !this.isDrawerOpen() &&
       !this.isInputFocused() &&
       !this.isHoveringTop() &&
-      !this.hasPasswordPrompt()
+      !this.hasFloatingPanel()
     ) {
       await this.closeDrawerAndHide();
     } else {
       await this.syncOverlayDropdownHeight();
-      if (!this.isInputFocused() && !this.hasPasswordPrompt()) {
+      if (!this.isInputFocused() && !this.hasFloatingPanel()) {
         this.scheduleAutoHide(this.AUTO_HIDE_DELAY_MS);
       }
     }
+  }
+
+  // --- Browser Menu (Right-Side Top Bar) ---
+  async toggleMenu() {
+    const next = !this.isMenuOpen();
+    if (next) {
+      this.clearAutoHideTimer();
+      this.clearSuggestions();
+      this.isHoveringTop.set(true);
+      this.isMenuOpen.set(true);
+      if (this.hasActiveWebpage() && !this.isDrawerOpen()) {
+        try {
+          const { invoke } = await import("@tauri-apps/api/core");
+          await invoke("show_overlay", { mode: "url_bar_focus" });
+        } catch (_e) {}
+      }
+      await this.syncOverlayDropdownHeight();
+    } else {
+      await this.closeMenu();
+    }
+  }
+
+  async closeMenu() {
+    if (!this.isMenuOpen()) return;
+    this.isMenuOpen.set(false);
+    await this.maybeHideAfterPromptDismiss();
+  }
+
+  // --- Find in Page (Ctrl+F) ---
+  async openFindBar() {
+    if (!this.hasActiveWebpage()) return;
+    this.clearAutoHideTimer();
+    this.clearSuggestions();
+    this.isMenuOpen.set(false);
+    this.isFindBarOpen.set(true);
+    this.cdr.detectChanges();
+
+    try {
+      const { invoke } = await import("@tauri-apps/api/core");
+      if (!this.isDrawerOpen()) {
+        await invoke("show_overlay", { mode: "url_bar_focus" });
+      }
+    } catch (_e) {}
+    await this.syncOverlayDropdownHeight();
+
+    setTimeout(() => {
+      const input = document.getElementById("find-input") as HTMLInputElement;
+      if (input) {
+        input.focus();
+        input.select();
+      }
+      if (this.findQuery().trim()) {
+        this.onFindQueryChange(this.findQuery());
+      }
+    }, 40);
+  }
+
+  async onFindQueryChange(value: string) {
+    this.findQuery.set(value);
+    const active = this.activeTab();
+    try {
+      const { invoke } = await import("@tauri-apps/api/core");
+      if (!value) {
+        this.findMatchCount.set(null);
+        await invoke("clear_find_in_page", { tabId: active?.id || null });
+      } else {
+        await invoke("find_in_page", { tabId: active?.id || null, query: value });
+      }
+    } catch (err) {
+      console.error("Failed to search in page:", err);
+    }
+  }
+
+  async findNextMatch() {
+    if (!this.findQuery()) return;
+    const active = this.activeTab();
+    try {
+      const { invoke } = await import("@tauri-apps/api/core");
+      await invoke("find_next", { tabId: active?.id || null });
+    } catch (_e) {}
+  }
+
+  async findPreviousMatch() {
+    if (!this.findQuery()) return;
+    const active = this.activeTab();
+    try {
+      const { invoke } = await import("@tauri-apps/api/core");
+      await invoke("find_previous", { tabId: active?.id || null });
+    } catch (_e) {}
+  }
+
+  onFindKeydown(event: KeyboardEvent) {
+    if (event.key === "Enter") {
+      event.preventDefault();
+      if (event.shiftKey) {
+        this.findPreviousMatch();
+      } else {
+        this.findNextMatch();
+      }
+      return;
+    }
+    if (event.key === "Escape") {
+      event.preventDefault();
+      this.closeFindBar();
+    }
+  }
+
+  async closeFindBar() {
+    const active = this.activeTab();
+    this.isFindBarOpen.set(false);
+    this.findMatchCount.set(null);
+    try {
+      const { invoke } = await import("@tauri-apps/api/core");
+      await invoke("clear_find_in_page", { tabId: active?.id || null });
+    } catch (_e) {}
+    await this.maybeHideAfterPromptDismiss();
+  }
+
+  // --- Navigation, Print & Fullscreen ---
+  async goBack() {
+    const active = this.activeTab();
+    if (!active?.canGoBack) return;
+    try {
+      const { invoke } = await import("@tauri-apps/api/core");
+      await invoke("go_back", { tabId: active.id });
+    } catch (err) {
+      console.error("Failed to navigate back:", err);
+    }
+  }
+
+  async goForward() {
+    const active = this.activeTab();
+    if (!active?.canGoForward) return;
+    try {
+      const { invoke } = await import("@tauri-apps/api/core");
+      await invoke("go_forward", { tabId: active.id });
+    } catch (err) {
+      console.error("Failed to navigate forward:", err);
+    }
+  }
+
+  async printCurrentTab() {
+    if (!this.hasActiveWebpage()) return;
+    this.isMenuOpen.set(false);
+    const active = this.activeTab();
+    await this.closeDrawerAndHide();
+    try {
+      const { invoke } = await import("@tauri-apps/api/core");
+      await invoke("print_tab", { tabId: active?.id || null });
+    } catch (err) {
+      console.error("Failed to print tab:", err);
+    }
+  }
+
+  async toggleFullscreen() {
+    this.isMenuOpen.set(false);
+    try {
+      const { invoke } = await import("@tauri-apps/api/core");
+      await invoke("toggle_fullscreen_window");
+    } catch (err) {
+      console.error("Failed to toggle fullscreen:", err);
+    }
+  }
+
+  async cycleTab(delta: number) {
+    const list = this.tabs();
+    if (list.length <= 1) return;
+    const currentId = this.activeTabId();
+    const idx = list.findIndex((t) => t.id === currentId);
+    const base = idx === -1 ? 0 : idx;
+    const nextIdx = (base + delta + list.length) % list.length;
+    await this.selectTab(list[nextIdx].id);
+  }
+
+  async selectTabByIndex(index: number) {
+    const list = this.tabs();
+    if (list.length === 0) return;
+    // Ctrl+9 (index 8) selects the last tab like Chrome
+    const targetIdx = index === 8 ? list.length - 1 : index;
+    if (targetIdx >= 0 && targetIdx < list.length) {
+      await this.selectTab(list[targetIdx].id);
+    }
+  }
+
+  async reopenClosedTab() {
+    const stack = this.closedTabsStack();
+    if (stack.length === 0) return;
+    const lastClosed = stack[stack.length - 1];
+    this.closedTabsStack.set(stack.slice(0, -1));
+    this.isMenuOpen.set(false);
+    await this.createTab(lastClosed.url);
   }
 
   async confirmSaveCredential() {
@@ -621,13 +965,14 @@ export class AppComponent {
   async closeDrawerAndHide() {
     this.clearAutoHideTimer();
     this.clearSuggestions();
+    this.isMenuOpen.set(false);
     this.isDrawerOpen.set(false);
     this.isInputFocused.set(false);
     this.isHoveringTop.set(false);
     const input = document.getElementById("url-input") as HTMLInputElement;
     if (input) input.blur();
 
-    if (this.hasActiveWebpage() && !this.hasPasswordPrompt()) {
+    if (this.hasActiveWebpage() && !this.hasFloatingPanel()) {
       // Allow WebKitGTK to flush the updated transparent DOM before hiding the X11 overlay surface
       await new Promise<void>((resolve) =>
         requestAnimationFrame(() => requestAnimationFrame(() => resolve()))
@@ -637,14 +982,14 @@ export class AppComponent {
         !this.isDrawerOpen() &&
         !this.isInputFocused() &&
         !this.isHoveringTop() &&
-        !this.hasPasswordPrompt()
+        !this.hasFloatingPanel()
       ) {
         try {
           const { invoke } = await import("@tauri-apps/api/core");
           await invoke("hide_overlay");
         } catch (e) {}
       }
-    } else if (this.hasPasswordPrompt()) {
+    } else if (this.hasFloatingPanel()) {
       await this.syncOverlayDropdownHeight();
     }
   }
@@ -652,7 +997,7 @@ export class AppComponent {
   onTopHover(isHovering: boolean) {
     if (isHovering) {
       this.isHoveringTop.set(true);
-      if (this.hasPasswordPrompt()) {
+      if (this.hasFloatingPanel()) {
         this.syncOverlayDropdownHeight();
       } else if (
         this.hasActiveWebpage() &&
@@ -667,7 +1012,7 @@ export class AppComponent {
         this.hasActiveWebpage() &&
         !this.isDrawerOpen() &&
         !this.isInputFocused() &&
-        !this.hasPasswordPrompt() &&
+        !this.hasFloatingPanel() &&
         !this.autoHideTimeout
       ) {
         this.scheduleAutoHide(this.AUTO_HIDE_DELAY_MS);
@@ -677,6 +1022,7 @@ export class AppComponent {
 
   onInputFocus() {
     this.clearAutoHideTimer();
+    this.isMenuOpen.set(false);
     this.isHoveringTop.set(true);
     this.isInputFocused.set(true);
     if (this.hasActiveWebpage() && !this.isDrawerOpen()) {
@@ -704,18 +1050,19 @@ export class AppComponent {
   async toggleDrawer() {
     const next = !this.isDrawerOpen();
     this.isDrawerOpen.set(next);
+    this.isMenuOpen.set(false);
     this.clearSuggestions();
     try {
       const { invoke } = await import("@tauri-apps/api/core");
       if (next) {
         this.clearAutoHideTimer();
         await invoke("show_overlay", { mode: "drawer" });
-      } else if (this.hasActiveWebpage() && !this.hasPasswordPrompt()) {
+      } else if (this.hasActiveWebpage() && !this.hasFloatingPanel()) {
         this.clearAutoHideTimer();
         this.isHoveringTop.set(false);
         this.isInputFocused.set(false);
         await invoke("hide_overlay");
-      } else if (this.hasPasswordPrompt()) {
+      } else if (this.hasFloatingPanel()) {
         await invoke("show_overlay", { mode: "url_bar" });
         await this.syncOverlayDropdownHeight();
       }
@@ -728,6 +1075,7 @@ export class AppComponent {
 
   async focusUrlInput() {
     this.clearAutoHideTimer();
+    this.isMenuOpen.set(false);
     this.isHoveringTop.set(true);
     this.isInputFocused.set(true);
     try {
@@ -746,6 +1094,7 @@ export class AppComponent {
 
   async navigateToUrl(rawInput?: string) {
     this.clearSuggestions();
+    this.isMenuOpen.set(false);
     let target = (rawInput ?? this.urlInputValue()).trim();
     if (!target) return;
 
@@ -782,6 +1131,8 @@ export class AppComponent {
 
   async executeNavigation(target: string) {
     this.autofillPrompt.set(null);
+    this.isFindBarOpen.set(false);
+    this.findMatchCount.set(null);
     const currentActive = this.activeTab();
     if (!currentActive) {
       // Create a new tab if none exists
@@ -845,17 +1196,24 @@ export class AppComponent {
   }
 
   async createTabWithDrawer() {
+    this.isMenuOpen.set(false);
     await this.createTab("", true);
   }
 
   async createTab(url: string = "", forceOpenDrawer: boolean = false) {
     this.autofillPrompt.set(null);
+    this.isFindBarOpen.set(false);
+    this.findMatchCount.set(null);
+    this.isMenuOpen.set(false);
+    this.zoomPercent.set(100);
     const finalId = "tab-" + Date.now() + "-" + Math.floor(Math.random() * 1000);
     const newTab: Tab = {
       id: finalId,
       title: url ? url : "New Tab",
       url: url,
       isLoading: !!url,
+      canGoBack: false,
+      canGoForward: false,
     };
 
     // Register tab before invoking open_tab so fast load/title events always match this tabId
@@ -899,6 +1257,7 @@ export class AppComponent {
   }
 
   async clearBrowsingData() {
+    this.isMenuOpen.set(false);
     try {
       const { invoke } = await import("@tauri-apps/api/core");
       await invoke("clear_browsing_data");
@@ -915,8 +1274,20 @@ export class AppComponent {
   async closeTab(tabId: string, event?: MouseEvent) {
     if (event) event.stopPropagation();
 
+    const closingTab = this.tabs().find((t) => t.id === tabId);
+    if (closingTab && closingTab.url) {
+      this.closedTabsStack.update((stack) => {
+        const next = [...stack, { url: closingTab.url, title: closingTab.title || closingTab.url }];
+        return next.slice(-20);
+      });
+    }
+
     if (this.autofillPrompt()?.tabId === tabId) {
       this.autofillPrompt.set(null);
+    }
+    if (this.activeTabId() === tabId && this.isFindBarOpen()) {
+      this.isFindBarOpen.set(false);
+      this.findMatchCount.set(null);
     }
 
     try {
@@ -946,6 +1317,7 @@ export class AppComponent {
         this.activeTabId.set(null);
         this.urlInputValue.set("");
         this.isDrawerOpen.set(false);
+        this.isMenuOpen.set(false);
         try {
           const { invoke } = await import("@tauri-apps/api/core");
           await invoke("show_overlay", { mode: "full" });
@@ -956,6 +1328,9 @@ export class AppComponent {
 
   async selectTab(tabId: string) {
     this.autofillPrompt.set(null);
+    if (this.isFindBarOpen()) {
+      await this.closeFindBar();
+    }
     const tab = this.tabs().find((t) => t.id === tabId);
     if (tab) {
       this.activeTabId.set(tabId);
