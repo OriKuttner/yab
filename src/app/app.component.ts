@@ -906,7 +906,8 @@ export class AppComponent {
     let height = 52;
     const list = this.suggestions();
     if (this.isMenuOpen()) {
-      height = 460;
+      const screenHeight = typeof window !== 'undefined' ? (window.screen.availHeight || window.screen.height || 800) : 800;
+      height = Math.round(screenHeight * 0.85);
     } else if (this.isInputFocused() && list.length > 0) {
       height = Math.min(440, 56 + list.length * 50 + 20);
     } else if (this.isFindBarOpen()) {

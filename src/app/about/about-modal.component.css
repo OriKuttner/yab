@@ -1,13 +1,12 @@
 .about-backdrop {
   position: fixed;
   inset: 0;
-  background-color: rgba(0, 0, 0, 0.45);
-  backdrop-filter: blur(4px);
+  background-color: transparent;
   display: flex;
   align-items: center;
   justify-content: center;
-  z-index: 10000;
-  animation: fadeIn 0.15s ease-out;
+  z-index: 1000020;
+  pointer-events: auto;
 }
 
 .about-modal {
@@ -16,8 +15,9 @@
   color: #18181b;
   width: 380px;
   max-width: 90vw;
+  border: 1px solid #cbd5e1;
   border-radius: 14px;
-  box-shadow: 0 20px 40px rgba(0, 0, 0, 0.2), 0 0 0 1px rgba(0, 0, 0, 0.05);
+  box-shadow: 0 20px 40px rgba(0, 0, 0, 0.2);
   padding: 28px 24px 20px 24px;
   display: flex;
   flex-direction: column;

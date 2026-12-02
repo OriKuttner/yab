@@ -1053,6 +1053,9 @@ body, html {
   top: calc(100% + 6px);
   right: 0;
   width: 248px;
+  max-height: max(300px, calc(100vh - 60px));
+  overflow-y: auto;
+  overscroll-behavior: contain;
   background-color: #ffffff;
   border: 1px solid #e2e8f0;
   border-radius: 10px;
