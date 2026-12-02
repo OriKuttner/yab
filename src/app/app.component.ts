@@ -30,6 +30,7 @@ export interface Tab {
   isPlayingAudio?: boolean;
   isMuted?: boolean;
   profile?: string;
+  isDiscarded?: boolean;
 }
 
 export interface TlsCheckResult {
@@ -559,6 +560,13 @@ export class AppComponent {
     if (ctrl && !shift && !alt && code === "Comma") {
       event.preventDefault();
       this.openSettings();
+      return;
+    }
+
+    // F12 or Ctrl+Shift+I -> Open Developer Tools
+    if ((!ctrl && !shift && !alt && code === "F12") || (ctrl && shift && !alt && code === "KeyI")) {
+      event.preventDefault();
+      this.openDevTools();
       return;
     }
 
@@ -1557,11 +1565,13 @@ export class AppComponent {
       this.findMatchCount.set(null);
     }
 
-    try {
-      const { invoke } = await import("@tauri-apps/api/core");
-      await invoke("close_tab", { tabId });
-    } catch (err) {
-      console.error("Failed to close tab in Tauri:", err);
+    if (!closingTab?.isDiscarded) {
+      try {
+        const { invoke } = await import("@tauri-apps/api/core");
+        await invoke("close_tab", { tabId });
+      } catch (err) {
+        console.error("Failed to close tab in Tauri:", err);
+      }
     }
 
     const remaining = this.tabs().filter((t) => t.id !== tabId);
@@ -1575,7 +1585,18 @@ export class AppComponent {
         if (lastTab.url) {
           try {
             const { invoke } = await import("@tauri-apps/api/core");
-            await invoke("switch_tab", { tabId: lastTab.id });
+            if (lastTab.isDiscarded) {
+              this.tabs.update((list) =>
+                list.map((t) => (t.id === lastTab.id ? { ...t, isDiscarded: false, isLoading: true } : t))
+              );
+              await invoke<string>("open_tab", {
+                url: lastTab.url,
+                tabId: lastTab.id,
+                profile: lastTab.profile || "default",
+              });
+            } else {
+              await invoke("switch_tab", { tabId: lastTab.id });
+            }
           } catch (err) {
             console.error("Failed to switch tab in Tauri:", err);
           }
@@ -1606,7 +1627,18 @@ export class AppComponent {
       if (tab.url) {
         try {
           const { invoke } = await import("@tauri-apps/api/core");
-          await invoke("switch_tab", { tabId });
+          if (tab.isDiscarded) {
+            this.tabs.update((list) =>
+              list.map((t) => (t.id === tabId ? { ...t, isDiscarded: false, isLoading: true } : t))
+            );
+            await invoke<string>("open_tab", {
+              url: tab.url,
+              tabId: tab.id,
+              profile: tab.profile || "default",
+            });
+          } else {
+            await invoke("switch_tab", { tabId });
+          }
         } catch (err) {
           console.error("Failed to switch tab in Tauri:", err);
         }
@@ -1634,16 +1666,21 @@ export class AppComponent {
           Array<{ tab_id: string; url: string; title: string; favicon: string; is_active: boolean; profile?: string }>
         >("load_session");
         if (sessionTabs && sessionTabs.length > 0 && this.tabs().length === 0) {
-          let activeId: string | null = null;
-          for (const st of sessionTabs) {
-            if (!st.url) continue;
-            const createdId = await this.createTab(st.url, false, st.profile || "default");
-            if (st.is_active && createdId) {
-              activeId = createdId;
-            }
-          }
-          if (activeId) {
-            await this.selectTab(activeId);
+          const validTabs = sessionTabs.filter((st) => !!st.url);
+          if (validTabs.length > 0) {
+            const activeTab = validTabs.find((st) => st.is_active) || validTabs[validTabs.length - 1];
+            const restoredTabs: Tab[] = validTabs.map((st, idx) => ({
+              id: st.tab_id || `tab-${Date.now()}-${idx}`,
+              title: st.title || st.url,
+              url: st.url,
+              favicon: st.favicon || "",
+              isLoading: false,
+              profile: st.profile || "default",
+              isDiscarded: true,
+            }));
+            this.tabs.set(restoredTabs);
+            const targetId = activeTab.tab_id || restoredTabs[restoredTabs.length - 1].id;
+            await this.selectTab(targetId);
           }
         }
       }
@@ -2106,5 +2143,19 @@ export class AppComponent {
     this.isProfilesOpen.set(false);
     this.cdr.detectChanges();
     await this.closeDrawerAndHide();
+  }
+
+  // --- Developer Tools (F12 / Ctrl+Shift+I) ---
+  async openDevTools() {
+    const tabId = this.activeTabId();
+    if (!tabId || !this.hasActiveWebpage()) return;
+    this.isMenuOpen.set(false);
+    await this.closeDrawerAndHide();
+    try {
+      const { invoke } = await import("@tauri-apps/api/core");
+      await invoke("open_devtools", { tabId });
+    } catch (e) {
+      console.error("Failed to open DevTools:", e);
+    }
   }
 }

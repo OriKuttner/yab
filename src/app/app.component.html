@@ -275,6 +275,11 @@
             <span class="menu-item-shortcut"></span>
           </button>
 
+          <button class="menu-item" [disabled]="!hasActiveWebpage()" (click)="openDevTools()">
+            <span class="menu-item-label">Developer Tools</span>
+            <span class="menu-item-shortcut">F12</span>
+          </button>
+
           <button class="menu-item" (click)="openSettings()">
             <span class="menu-item-label">Settings</span>
             <span class="menu-item-shortcut">Ctrl+,</span>

@@ -474,6 +474,30 @@ pub fn print_active_tab(app: &AppHandle, tab_id: Option<&str>) {
     }
 }
 
+/// Opens the WebKitGTK Web Inspector (DevTools) for the active tab.
+pub fn open_devtools_active_tab(app: &AppHandle, tab_id: Option<&str>) {
+    if let Some(wv) = get_active_tab_webview(app, tab_id) {
+        #[cfg(target_os = "linux")]
+        {
+            let _ = wv.with_webview(move |platform_webview| {
+                use webkit2gtk::{SettingsExt, WebInspectorExt, WebViewExt};
+                let inner = platform_webview.inner();
+                if let Some(settings) = WebViewExt::settings(&inner) {
+                    settings.set_enable_developer_extras(true);
+                }
+                if let Some(inspector) = inner.inspector() {
+                    inspector.show();
+                }
+            });
+        }
+    }
+}
+
+#[tauri::command]
+pub fn open_devtools(app: AppHandle, tab_id: Option<String>) {
+    open_devtools_active_tab(&app, tab_id.as_deref());
+}
+
 pub fn toggle_fullscreen_internal(app: &AppHandle) {
     if let Some(main) = app.get_window("main") {
         let next = !main.is_fullscreen().unwrap_or(false);
@@ -566,6 +590,14 @@ pub fn handle_gtk_key_press(app: &AppHandle, event: &gdk::EventKey) -> glib::Pro
             || base_keyval.map_or(false, |bk| vals.contains(&bk))
             || hw_codes.contains(&hw)
     };
+
+    // F12 / Ctrl + Shift + I => Open Developer Tools (Web Inspector)
+    if (!is_ctrl && !is_shift && !is_alt && keyval == keys::F12)
+        || (is_ctrl && is_shift && !is_alt && matches(&[keys::i, keys::I], &[31]))
+    {
+        open_devtools_active_tab(app, None);
+        return glib::Propagation::Stop;
+    }
 
     // F11 => Toggle Fullscreen
     if !is_ctrl && !is_shift && !is_alt && keyval == keys::F11 {
@@ -1751,6 +1783,14 @@ pub fn open_tab(
             if !FAVICON_DB_INIT.swap(true, Ordering::SeqCst) {
                 if let Some(ctx) = wv.context() {
                     ctx.set_favicon_database_directory(None);
+                }
+            }
+
+            // Enable WebKitGTK developer extras (Web Inspector + "Inspect Element" context menu item)
+            {
+                use webkit2gtk::{SettingsExt, WebViewExt};
+                if let Some(settings) = WebViewExt::settings(&wv) {
+                    settings.set_enable_developer_extras(true);
                 }
             }
 

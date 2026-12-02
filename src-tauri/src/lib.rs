@@ -205,7 +205,8 @@ pub fn run() {
             tabs::respond_permission_request,
             tabs::set_tab_muted,
             tabs::get_site_permissions,
-            tabs::delete_site_permission
+            tabs::delete_site_permission,
+            tabs::open_devtools
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
