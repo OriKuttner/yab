@@ -18,6 +18,7 @@ import {
   SitePermissionEntry,
 } from "./permissions/permissions-modal.component";
 import { ProfilesModalComponent } from "./profiles/profiles-modal.component";
+import { SiteSettingsModalComponent } from "./site-settings/site-settings-modal.component";
 import { AboutModalComponent } from "./about/about-modal.component";
 
 export interface Tab {
@@ -101,6 +102,7 @@ export interface DownloadItem {
     PermissionsModalComponent,
     ProfilesModalComponent,
     AboutModalComponent,
+    SiteSettingsModalComponent,
   ],
   templateUrl: "./app.component.html",
   styleUrl: "./app.component.css",
@@ -156,6 +158,7 @@ export class AppComponent {
   permissionRemember = signal<boolean>(true);
   sitePermissions = signal<SitePermissionEntry[]>([]);
   isPermissionsOpen = signal<boolean>(false);
+  isSiteSettingsOpen = signal<boolean>(false);
   selectedProfile = signal<string>("default");
   isProfilesOpen = signal<boolean>(false);
 
@@ -453,6 +456,7 @@ export class AppComponent {
       this.isHistoryOpen() ||
       !!this.permissionPrompt() ||
       this.isPermissionsOpen() ||
+      this.isSiteSettingsOpen() ||
       this.isProfilesOpen() ||
       this.isAboutOpen()
     ) {
@@ -470,6 +474,7 @@ export class AppComponent {
         !this.isHistoryOpen() &&
         !this.permissionPrompt() &&
         !this.isPermissionsOpen() &&
+        !this.isSiteSettingsOpen() &&
         !this.isProfilesOpen() &&
         !this.isAboutOpen()
       ) {
@@ -1215,6 +1220,7 @@ export class AppComponent {
         !this.isHistoryOpen() &&
         !this.permissionPrompt() &&
         !this.isPermissionsOpen() &&
+        !this.isSiteSettingsOpen() &&
         !this.isProfilesOpen() &&
         !this.isAboutOpen()
       ) {
@@ -1848,6 +1854,7 @@ export class AppComponent {
       !this.isUrlBarVisible() &&
       !this.hasFloatingPanel() &&
       !this.isSettingsOpen() &&
+      !this.isSiteSettingsOpen() &&
       !this.isBookmarksOpen();
 
     if (overlayWasHidden) {
@@ -1867,6 +1874,7 @@ export class AppComponent {
         !this.isUrlBarVisible() &&
         !this.hasFloatingPanel() &&
         !this.isSettingsOpen() &&
+        !this.isSiteSettingsOpen() &&
         !this.isBookmarksOpen()
       ) {
         await this.closeDrawerAndHide();
@@ -1923,6 +1931,27 @@ export class AppComponent {
     } catch (e) {
       console.error("Failed to delete bookmark folder:", e);
     }
+  }
+
+  // --- Site Settings / Hub (Security, Permissions, Storage) ---
+  async openSiteSettings() {
+    const url = this.activeTab()?.url || "";
+    if (!url) return;
+    this.clearAutoHideTimer();
+    this.isMenuOpen.set(false);
+    this.isDrawerOpen.set(false);
+    this.isSiteSettingsOpen.set(true);
+    this.cdr.detectChanges();
+    try {
+      const { invoke } = await import("@tauri-apps/api/core");
+      await invoke("show_overlay", { mode: "full" });
+    } catch (_e) {}
+  }
+
+  async closeSiteSettings() {
+    this.isSiteSettingsOpen.set(false);
+    this.cdr.detectChanges();
+    await this.closeDrawerAndHide();
   }
 
   // --- Security / Certificate Viewer ---

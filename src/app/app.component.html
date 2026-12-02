@@ -65,11 +65,11 @@
         type="button"
         class="security-badge"
         [style.color]="securityState() === 'https' ? '#16a34a' : securityState() === 'http' ? '#d97706' : securityState() === 'insecure' ? '#dc2626' : ''"
-        [style.cursor]="securityState() !== 'none' ? 'pointer' : 'default'"
+        [style.cursor]="'pointer'"
         [style.background]="'transparent'"
         [style.border]="'none'"
-        (click)="securityState() !== 'none' && openCertModal()"
-        [title]="securityState() === 'https' ? 'Connection is secure (click for certificate)' : securityState() === 'http' ? 'Not secure (HTTP)' : securityState() === 'insecure' ? 'Certificate warning bypassed' : ''"
+        (click)="openSiteSettings()"
+        [title]="'Site settings, storage and security'"
       >
         @if (securityState() === 'http' || securityState() === 'insecure') {
           <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
@@ -735,6 +735,16 @@
         (moveBookmark)="moveBookmark($event.id, $event.folderId)"
         (createFolder)="createBookmarkFolder($event)"
         (deleteFolder)="deleteBookmarkFolder($event)"
+      />
+    }
+
+    @if (isSiteSettingsOpen()) {
+      <app-site-settings-modal
+        [siteUrl]="activeTab()?.url || ''"
+        [activeTabId]="activeTab()?.id || null"
+        [securityState]="securityState()"
+        (close)="closeSiteSettings()"
+        (openCertModal)="openCertModal()"
       />
     }
 

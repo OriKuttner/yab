@@ -10,8 +10,10 @@
 }
 
 .cert-modal {
-  width: 480px;
-  max-width: 92vw;
+  width: 80vw;
+  max-width: 80vw;
+  height: 80vh;
+  max-height: 80vh;
   background-color: #ffffff;
   border: 1px solid #cbd5e1;
   border-radius: 14px;
@@ -51,10 +53,12 @@
 }
 
 .cert-body {
-  padding: 16px 20px;
+  padding: 20px 24px;
   display: flex;
   flex-direction: column;
-  gap: 12px;
+  gap: 16px;
+  overflow-y: auto;
+  flex: 1;
 }
 
 .cert-status {

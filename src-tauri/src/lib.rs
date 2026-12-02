@@ -3,6 +3,7 @@ use tauri::{Emitter, Manager};
 pub mod bookmarks;
 pub mod credentials;
 pub mod db;
+pub mod eval;
 pub mod history;
 pub mod mcp;
 pub mod settings;
@@ -212,7 +213,12 @@ pub fn run() {
             tabs::open_devtools,
             tabs::get_user_agent,
             tabs::set_user_agent,
-            tabs::get_default_user_agent
+            tabs::get_default_user_agent,
+            eval::get_site_cookies,
+            eval::delete_site_cookie,
+            eval::clear_site_cookies,
+            eval::get_site_storage_data,
+            eval::eval_js_in_tab
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

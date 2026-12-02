@@ -1,0 +1,397 @@
+<div class="site-settings-backdrop" (click)="close.emit()">
+  <div class="site-settings-modal" (click)="$event.stopPropagation()">
+    <!-- Header -->
+    <div class="modal-header">
+      <div class="site-title-box">
+        <span class="site-icon">
+          @if (securityState === 'https') {
+            <svg class="secure-icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#16a34a" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <rect x="3" y="11" width="18" height="11" rx="2" ry="2"/>
+              <path d="M7 11V7a5 5 0 0 1 10 0v4"/>
+            </svg>
+          } @else if (securityState === 'http' || securityState === 'insecure') {
+            <svg class="warning-icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#dc2626" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M10.29 3.86L1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0z"/>
+              <line x1="12" y1="9" x2="12" y2="13"/>
+              <line x1="12" y1="17" x2="12.01" y2="17"/>
+            </svg>
+          } @else {
+            <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#6b7280" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <circle cx="12" cy="12" r="10"/>
+              <line x1="12" y1="16" x2="12" y2="12"/>
+              <line x1="12" y1="8" x2="12.01" y2="8"/>
+            </svg>
+          }
+        </span>
+        <div class="site-info-text">
+          <h2 class="domain-name">{{ domain || 'Site Settings' }}</h2>
+          <span class="origin-sub">{{ origin }}</span>
+        </div>
+      </div>
+      <button type="button" class="close-btn" (click)="close.emit()" title="Close">✕</button>
+    </div>
+
+    <!-- Status Alert if any -->
+    @if (statusMessage) {
+      <div class="status-banner">{{ statusMessage }}</div>
+    }
+
+    <!-- Main Navigation Tabs -->
+    <div class="tab-bar">
+      <button
+        type="button"
+        class="tab-btn"
+        [class.active]="activeTab === 'storage'"
+        (click)="activeTab = 'storage'">
+        Storage & Data
+      </button>
+      <button
+        type="button"
+        class="tab-btn"
+        [class.active]="activeTab === 'permissions'"
+        (click)="activeTab = 'permissions'">
+        Permissions ({{ sitePermissions.length }})
+      </button>
+      <button
+        type="button"
+        class="tab-btn"
+        [class.active]="activeTab === 'security'"
+        (click)="activeTab = 'security'">
+        Security
+      </button>
+    </div>
+
+    <!-- TAB 1: STORAGE & DATA -->
+    @if (activeTab === 'storage') {
+      <div class="tab-content storage-section">
+        <!-- Sub Tabs for Storage Types -->
+        <div class="sub-tab-bar">
+          <button
+            type="button"
+            class="sub-tab-btn"
+            [class.active]="storageSubTab === 'cookies'"
+            (click)="storageSubTab = 'cookies'">
+            Cookies ({{ cookies.length }})
+          </button>
+          <button
+            type="button"
+            class="sub-tab-btn"
+            [class.active]="storageSubTab === 'local'"
+            (click)="storageSubTab = 'local'">
+            Local Storage ({{ localStorageItems.length }})
+          </button>
+          <button
+            type="button"
+            class="sub-tab-btn"
+            [class.active]="storageSubTab === 'session'"
+            (click)="storageSubTab = 'session'">
+            Session Storage ({{ sessionStorageItems.length }})
+          </button>
+          <button
+            type="button"
+            class="sub-tab-btn"
+            [class.active]="storageSubTab === 'indexeddb'"
+            (click)="storageSubTab = 'indexeddb'">
+            IndexedDB ({{ indexedDbNames.length }})
+          </button>
+        </div>
+
+        <!-- 1.1 Cookies Sub Tab -->
+        @if (storageSubTab === 'cookies') {
+          <div class="storage-panel">
+            <div class="panel-toolbar">
+              <input
+                type="text"
+                class="search-input"
+                placeholder="Filter cookies by name or value..."
+                [(ngModel)]="cookieFilter"
+              />
+              <div class="toolbar-actions">
+                <button type="button" class="btn-refresh" (click)="loadAllSiteData()" title="Reload data">↻</button>
+                <button type="button" class="btn-danger" (click)="clearAllCookies()" [disabled]="cookies.length === 0">Clear All Cookies</button>
+              </div>
+            </div>
+
+            <div class="table-container">
+              @if (filteredCookies.length === 0) {
+                <div class="empty-state">No cookies found for this site.</div>
+              } @else {
+                <table class="data-table">
+                  <thead>
+                    <tr>
+                      <th style="width: 25%;">Name</th>
+                      <th style="width: 45%;">Value</th>
+                      <th style="width: 15%;">Path</th>
+                      <th style="width: 15%;">Action</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    @for (c of filteredCookies; track c.name) {
+                      <tr>
+                        <td class="font-mono strong-cell">{{ c.name }}</td>
+                        <td class="font-mono value-cell" [title]="c.value">{{ c.value }}</td>
+                        <td class="font-mono text-muted">{{ c.path }}</td>
+                        <td>
+                          <button type="button" class="btn-small-danger" (click)="deleteCookie(c)">Delete</button>
+                        </td>
+                      </tr>
+                    }
+                  </tbody>
+                </table>
+              }
+            </div>
+          </div>
+        }
+
+        <!-- 1.2 Local Storage Sub Tab -->
+        @if (storageSubTab === 'local') {
+          <div class="storage-panel">
+            <div class="panel-toolbar">
+              <input
+                type="text"
+                class="search-input"
+                placeholder="Filter local storage..."
+                [(ngModel)]="storageFilter"
+              />
+              <div class="toolbar-actions">
+                <button type="button" class="btn-refresh" (click)="loadAllSiteData()" title="Reload data">↻</button>
+                <button type="button" class="btn-danger" (click)="clearStorage('local')" [disabled]="localStorageItems.length === 0">Clear Local Storage</button>
+              </div>
+            </div>
+
+            <!-- Edit Dialog/Bar if active -->
+            @if (editingKey !== null) {
+              <div class="edit-bar">
+                <span class="edit-key-label">Edit <strong>{{ editingKey }}</strong>:</span>
+                <input type="text" class="edit-input" [(ngModel)]="editingValue" />
+                <button type="button" class="btn-primary" (click)="saveStorageEdit('local')">Save</button>
+                <button type="button" class="btn-secondary" (click)="cancelEditStorage()">Cancel</button>
+              </div>
+            }
+
+            <div class="table-container">
+              @if (filteredLocalStorage.length === 0) {
+                <div class="empty-state">No Local Storage items found.</div>
+              } @else {
+                <table class="data-table">
+                  <thead>
+                    <tr>
+                      <th style="width: 30%;">Key</th>
+                      <th style="width: 50%;">Value</th>
+                      <th style="width: 20%;">Actions</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    @for (item of filteredLocalStorage; track item.key) {
+                      <tr>
+                        <td class="font-mono strong-cell">{{ item.key }}</td>
+                        <td class="font-mono value-cell" [title]="item.value">{{ item.value }}</td>
+                        <td>
+                          <button type="button" class="btn-small-edit" (click)="startEditStorage(item)">Edit</button>
+                          <button type="button" class="btn-small-danger" (click)="deleteStorageItem(item.key, 'local')">Delete</button>
+                        </td>
+                      </tr>
+                    }
+                  </tbody>
+                </table>
+              }
+            </div>
+          </div>
+        }
+
+        <!-- 1.3 Session Storage Sub Tab -->
+        @if (storageSubTab === 'session') {
+          <div class="storage-panel">
+            <div class="panel-toolbar">
+              <input
+                type="text"
+                class="search-input"
+                placeholder="Filter session storage..."
+                [(ngModel)]="storageFilter"
+              />
+              <div class="toolbar-actions">
+                <button type="button" class="btn-refresh" (click)="loadAllSiteData()" title="Reload data">↻</button>
+                <button type="button" class="btn-danger" (click)="clearStorage('session')" [disabled]="sessionStorageItems.length === 0">Clear Session Storage</button>
+              </div>
+            </div>
+
+            <!-- Edit Dialog/Bar if active -->
+            @if (editingKey !== null) {
+              <div class="edit-bar">
+                <span class="edit-key-label">Edit <strong>{{ editingKey }}</strong>:</span>
+                <input type="text" class="edit-input" [(ngModel)]="editingValue" />
+                <button type="button" class="btn-primary" (click)="saveStorageEdit('session')">Save</button>
+                <button type="button" class="btn-secondary" (click)="cancelEditStorage()">Cancel</button>
+              </div>
+            }
+
+            <div class="table-container">
+              @if (filteredSessionStorage.length === 0) {
+                <div class="empty-state">No Session Storage items found.</div>
+              } @else {
+                <table class="data-table">
+                  <thead>
+                    <tr>
+                      <th style="width: 30%;">Key</th>
+                      <th style="width: 50%;">Value</th>
+                      <th style="width: 20%;">Actions</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    @for (item of filteredSessionStorage; track item.key) {
+                      <tr>
+                        <td class="font-mono strong-cell">{{ item.key }}</td>
+                        <td class="font-mono value-cell" [title]="item.value">{{ item.value }}</td>
+                        <td>
+                          <button type="button" class="btn-small-edit" (click)="startEditStorage(item)">Edit</button>
+                          <button type="button" class="btn-small-danger" (click)="deleteStorageItem(item.key, 'session')">Delete</button>
+                        </td>
+                      </tr>
+                    }
+                  </tbody>
+                </table>
+              }
+            </div>
+          </div>
+        }
+
+        <!-- 1.4 IndexedDB Sub Tab -->
+        @if (storageSubTab === 'indexeddb') {
+          <div class="storage-panel">
+            <div class="panel-toolbar">
+              <span class="toolbar-hint">IndexedDB Databases used by this site</span>
+              <button type="button" class="btn-refresh" (click)="loadAllSiteData()" title="Reload data">↻</button>
+            </div>
+
+            <div class="table-container">
+              @if (indexedDbNames.length === 0) {
+                <div class="empty-state">No IndexedDB databases registered for this origin.</div>
+              } @else {
+                <table class="data-table">
+                  <thead>
+                    <tr>
+                      <th style="width: 75%;">Database Name</th>
+                      <th style="width: 25%;">Action</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    @for (db of indexedDbNames; track db) {
+                      <tr>
+                        <td class="font-mono strong-cell">{{ db }}</td>
+                        <td>
+                          <button type="button" class="btn-small-danger" (click)="deleteIndexedDb(db)">Delete Database</button>
+                        </td>
+                      </tr>
+                    }
+                  </tbody>
+                </table>
+              }
+            </div>
+          </div>
+        }
+
+        <!-- Bottom Global Action -->
+        <div class="storage-footer">
+          <button type="button" class="btn-wipe-all" (click)="clearAllSiteData()">
+            🗑️ Clear All Site Data (Cookies & Storage)
+          </button>
+        </div>
+      </div>
+    }
+
+    <!-- TAB 2: PERMISSIONS -->
+    @if (activeTab === 'permissions') {
+      <div class="tab-content permissions-section">
+        <p class="section-desc">Manage site access permissions and stored decisions for <strong>{{ domain }}</strong>.</p>
+
+        @if (sitePermissions.length === 0) {
+          <div class="empty-state">No explicit permissions granted or blocked for this site yet.</div>
+        } @else {
+          <div class="permissions-list">
+            @for (perm of sitePermissions; track perm.id) {
+              <div class="permission-item">
+                <div class="perm-info">
+                  <span class="perm-type">{{ perm.permission_type }}</span>
+                  <span class="perm-decision" [class.allowed]="perm.decision === 'allow'" [class.blocked]="perm.decision === 'deny'">
+                    {{ perm.decision | uppercase }}
+                  </span>
+                </div>
+                <button type="button" class="btn-small-secondary" (click)="onResetPermission(perm.id)">
+                  Reset to Ask
+                </button>
+              </div>
+            }
+          </div>
+        }
+      </div>
+    }
+
+    <!-- TAB 3: SECURITY -->
+    @if (activeTab === 'security') {
+      <div class="tab-content security-section">
+        <div class="security-card">
+          <div class="security-status-line">
+            @if (securityState === 'https' || (securityState === 'none' && siteUrl.startsWith('https://'))) {
+              <span class="badge-status-secure">🔒 Secure Connection (HTTPS)</span>
+              <p class="status-explanation">Your information (for example, passwords or credit card numbers) is private when it is sent to this site.</p>
+            } @else if (securityState === 'http' || (securityState === 'none' && siteUrl.startsWith('http://'))) {
+              <span class="badge-status-warn">⚠️ Insecure Connection (HTTP)</span>
+              <p class="status-explanation">This connection is unencrypted. Attackers might be able to see or change information you send or receive.</p>
+            } @else if (securityState === 'insecure') {
+              <span class="badge-status-danger">🚫 Security Warning Bypassed</span>
+              <p class="status-explanation">The certificate on this site is self-signed or invalid. Proceed with caution.</p>
+            } @else {
+              <span class="badge-status-secure">🔒 Secure Connection</span>
+              <p class="status-explanation">Connection status verified.</p>
+            }
+          </div>
+
+          <div class="cert-inline-container">
+            <h3 class="cert-section-title">Certificate Information</h3>
+
+            @if (certLoading) {
+              <div class="cert-loading-state">Loading certificate details...</div>
+            } @else if (certInfo) {
+              <div class="cert-details-grid">
+                <div class="cert-grid-row">
+                  <span class="cert-field-label">Domain:</span>
+                  <span class="cert-field-value font-mono">{{ certInfo.domain }}</span>
+                </div>
+
+                @if (certInfo.subject) {
+                  <div class="cert-grid-row">
+                    <span class="cert-field-label">Subject:</span>
+                    <span class="cert-field-value">{{ certInfo.subject }}</span>
+                  </div>
+                }
+
+                @if (certInfo.issuer) {
+                  <div class="cert-grid-row">
+                    <span class="cert-field-label">Issued By:</span>
+                    <span class="cert-field-value">{{ certInfo.issuer }}</span>
+                  </div>
+                }
+
+                @if (certInfo.altNames && certInfo.altNames.length > 0) {
+                  <div class="cert-grid-row">
+                    <span class="cert-field-label">Alternative Names:</span>
+                    <span class="cert-field-value font-mono">{{ certInfo.altNames.join(', ') }}</span>
+                  </div>
+                }
+
+                @if (certInfo.details) {
+                  <div class="cert-grid-row cert-details-block">
+                    <span class="cert-field-label">Full Certificate Details:</span>
+                    <pre class="cert-pre-details">{{ certInfo.details }}</pre>
+                  </div>
+                }
+              </div>
+            } @else {
+              <div class="cert-empty-state">No certificate information available for this connection.</div>
+            }
+          </div>
+        </div>
+      </div>
+    }
+  </div>
+</div>

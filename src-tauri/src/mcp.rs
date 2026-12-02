@@ -318,30 +318,65 @@ async fn handle_tool_call(
     match tool_name {
         "browser_open_tab" => {
             let args = arguments.ok_or("Missing arguments object")?;
-            let url = args.get("url").and_then(|u| u.as_str()).ok_or("Missing required parameter: url")?;
-            let agent_id = args.get("agent_id").and_then(|a| a.as_str());
+            let url = args.get("url").and_then(|u| u.as_str()).ok_or("Missing required parameter: url")?.to_string();
+            let agent_id = args.get("agent_id").and_then(|a| a.as_str()).map(|s| s.to_string());
 
-            // Emit to Angular UI so the tab appears in the browser UI, tabs bar and gets proper layout
-            use tauri::{Emitter, Manager};
-            if let Some(overlay) = app.get_webview_window("overlay").or_else(|| app.get_webview_window("main")) {
-                let _ = overlay.emit::<String>("open-url-in-new-tab", url.to_string());
+            let (tx, rx) = std::sync::mpsc::channel();
+            let app_clone = app.clone();
+            let url_clone = url.clone();
+
+            let res = app.run_on_main_thread(move || {
+                use tauri::{Emitter, Manager};
+                if let Some(overlay) = app_clone.get_webview_window("overlay").or_else(|| app_clone.get_webview_window("main")) {
+                    let _ = overlay.emit::<String>("open-url-in-new-tab", url_clone.clone());
+                }
+
+                let tab_res = crate::tabs::open_tab(app_clone.clone(), url_clone, None, None)
+                    .map(|tab_id| {
+                        let _ = crate::tabs::switch_tab(app_clone.clone(), tab_id.clone());
+                        tab_id
+                    });
+                let _ = tx.send(tab_res);
+            });
+
+            if let Err(e) = res {
+                return Err(format!("Failed to dispatch open_tab to main thread: {}", e));
             }
 
-            let tab_id = crate::tabs::open_tab(app.clone(), url.to_string(), None, None)?;
-            let _ = crate::tabs::switch_tab(app.clone(), tab_id.clone());
-
-            if let Some(agent) = agent_id {
-                Ok(format!("Opened tab {} for agent {} with URL: {}", tab_id, agent, url))
-            } else {
-                Ok(format!("Opened tab {} with URL: {}", tab_id, url))
+            match rx.recv_timeout(std::time::Duration::from_secs(15)) {
+                Ok(Ok(tab_id)) => {
+                    if let Some(agent) = agent_id {
+                        Ok(format!("Opened tab {} for agent {} with URL: {}", tab_id, agent, url))
+                    } else {
+                        Ok(format!("Opened tab {} with URL: {}", tab_id, url))
+                    }
+                }
+                Ok(Err(e)) => Err(format!("Failed to open tab: {}", e)),
+                Err(e) => Err(format!("Timeout waiting for open_tab on main thread: {}", e)),
             }
         }
         "browser_close_tab" => {
             let args = arguments.ok_or("Missing arguments object")?;
-            let tab_id = args.get("tab_id").and_then(|t| t.as_str()).ok_or("Missing required parameter: tab_id")?;
+            let tab_id = args.get("tab_id").and_then(|t| t.as_str()).ok_or("Missing required parameter: tab_id")?.to_string();
 
-            crate::tabs::close_tab(app.clone(), tab_id.to_string())?;
-            Ok(format!("Tab {} successfully closed", tab_id))
+            let (tx, rx) = std::sync::mpsc::channel();
+            let app_clone = app.clone();
+            let tid = tab_id.clone();
+
+            let res = app.run_on_main_thread(move || {
+                let r = crate::tabs::close_tab(app_clone, tid);
+                let _ = tx.send(r);
+            });
+
+            if let Err(e) = res {
+                return Err(format!("Failed to dispatch close_tab to main thread: {}", e));
+            }
+
+            match rx.recv_timeout(std::time::Duration::from_secs(10)) {
+                Ok(Ok(_)) => Ok(format!("Tab {} successfully closed", tab_id)),
+                Ok(Err(e)) => Err(format!("Failed to close tab: {}", e)),
+                Err(e) => Err(format!("Timeout waiting for close_tab on main thread: {}", e)),
+            }
         }
         "browser_get_page_content" => {
             let args = arguments.ok_or("Missing arguments object")?;
@@ -405,8 +440,9 @@ async fn handle_tool_call(
                 "#
             };
 
+            let page_url = webview.url().map(|u| u.to_string()).unwrap_or_else(|_| "unknown".to_string());
             let _ = webview.eval(js_extract);
-            Ok(format!("Semantic DOM indexing triggered for tab {}. Mode: {}", tab_id, mode))
+            Ok(format!("Active tab URL: {}. Mode: {}", page_url, mode))
         }
         "browser_interact" => {
             let args = arguments.ok_or("Missing arguments object")?;
