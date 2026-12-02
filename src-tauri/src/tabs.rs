@@ -179,7 +179,7 @@ pub fn update_main_window_icon(app: &AppHandle, pixbuf: Option<&gdk::gdk_pixbuf:
     }
 }
 
-fn get_active_tab_webview(app: &AppHandle, preferred_id: Option<&str>) -> Option<tauri::Webview> {
+pub(crate) fn get_active_tab_webview(app: &AppHandle, preferred_id: Option<&str>) -> Option<tauri::Webview> {
     if let Some(id) = preferred_id {
         if let Some(wv) = app.get_webview(id) {
             return Some(wv);

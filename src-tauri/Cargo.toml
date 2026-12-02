@@ -28,6 +28,12 @@ reqwest = { version = "0.12", default-features = false, features = ["rustls-tls"
 keyring = { version = "3", features = ["sync-secret-service", "crypto-rust", "windows-native", "apple-native"] }
 chacha20poly1305 = "0.10"
 rand = "0.8"
+axum = "0.8.9"
+tower-http = { version = "0.7.1", features = ["cors"] }
+uuid = { version = "1.29.3", features = ["v4", "fast-rng"] }
+tokio = { version = "1.54.1", features = ["full"] }
+tokio-stream = "0.1.19"
+futures-util = "0.3.34"
 
 [target.'cfg(target_os = "linux")'.dependencies]
 webkit2gtk = "3.0.0"

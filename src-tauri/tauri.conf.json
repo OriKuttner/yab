@@ -17,13 +17,27 @@
   },
   "bundle": {
     "active": true,
-    "targets": "all",
+    "targets": ["deb", "appimage"],
     "icon": [
       "icons/32x32.png",
       "icons/128x128.png",
       "icons/128x128@2x.png",
       "icons/icon.icns",
       "icons/icon.ico"
-    ]
+    ],
+    "category": "WebBrowser",
+    "shortDescription": "Yet Another Browser - A fast, lightweight dual-control browser with native MCP support",
+    "longDescription": "Vector Browser (YAB) is a modern, ultra-fast web browser built with Tauri v2, WebKitGTK, and Angular. It features dual human and AI control via native Model Context Protocol (MCP) server integration, zero-chrome immersive UI, and a minimal memory footprint.",
+    "copyright": "Copyright (c) 2026 Ori Kuttner",
+    "linux": {
+      "deb": {
+        "depends": [
+          "libwebkit2gtk-4.1-0 | libwebkit2gtk-4.0-37",
+          "libgtk-3-0",
+          "libcairo2"
+        ],
+        "section": "web"
+      }
+    }
   }
 }

@@ -4,6 +4,7 @@ pub mod bookmarks;
 pub mod credentials;
 pub mod db;
 pub mod history;
+pub mod mcp;
 pub mod settings;
 pub mod tabs;
 
@@ -153,6 +154,9 @@ pub fn run() {
                 }
                 _ => {}
             });
+
+            // Start native MCP server on port 3567
+            crate::mcp::start_mcp_server(app.handle().clone());
 
             Ok(())
         })
