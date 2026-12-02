@@ -9,7 +9,7 @@ pub fn data_dir() -> PathBuf {
     let base = std::env::var("HOME")
         .map(PathBuf::from)
         .unwrap_or_else(|_| PathBuf::from("."))
-        .join(".local/share/com.ori.tauri-app");
+        .join(".local/share/yab");
     let _ = std::fs::create_dir_all(&base);
     base
 }
@@ -98,6 +98,11 @@ fn init_db() -> Result<Connection, String> {
         "#,
     )
     .map_err(|e| format!("Failed to initialize database schema: {}", e))?;
+
+    let _ = conn.execute(
+        "ALTER TABLE session_tabs ADD COLUMN profile TEXT NOT NULL DEFAULT 'default'",
+        [],
+    );
 
     Ok(conn)
 }

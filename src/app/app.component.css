@@ -1361,5 +1361,24 @@ body, html {
   color: #ffffff;
 }
 
+.profile-select {
+  padding: 3px 6px;
+  border: 1px solid #cbd5e1;
+  border-radius: 6px;
+  font-size: 11px;
+  background-color: #f8fafc;
+  color: #0f172a;
+}
+
+.tab-profile-badge {
+  font-size: 10px;
+  font-weight: 600;
+  padding: 1px 6px;
+  border-radius: 999px;
+  background-color: #e0f2fe;
+  color: #0369a1;
+  flex-shrink: 0;
+}
+
 
 

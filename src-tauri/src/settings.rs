@@ -15,6 +15,7 @@ pub struct BrowserSettings {
     pub auto_hide_delay_ms: u64,
     pub default_zoom: f64,
     pub password_manager_enabled: bool,
+    pub profiles: Vec<String>,
 }
 
 impl Default for BrowserSettings {
@@ -29,6 +30,11 @@ impl Default for BrowserSettings {
             auto_hide_delay_ms: 5000,
             default_zoom: 1.0,
             password_manager_enabled: true,
+            profiles: vec![
+                "default".to_string(),
+                "work".to_string(),
+                "personal".to_string(),
+            ],
         }
     }
 }
@@ -40,6 +46,7 @@ pub struct SessionTab {
     pub title: String,
     pub favicon: String,
     pub is_active: bool,
+    pub profile: Option<String>,
 }
 
 #[tauri::command]
@@ -83,19 +90,21 @@ pub fn save_session(tabs: Vec<SessionTab>) -> Result<(), String> {
 
         let mut stmt = conn
             .prepare(
-                "INSERT INTO session_tabs (tab_id, url, title, favicon, is_active, position)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                "INSERT INTO session_tabs (tab_id, url, title, favicon, is_active, position, profile)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
             )
             .map_err(|e| e.to_string())?;
 
         for (idx, tab) in tabs.iter().enumerate() {
+            let prof = tab.profile.as_deref().unwrap_or("default");
             stmt.execute(params![
                 tab.tab_id,
                 tab.url,
                 tab.title,
                 tab.favicon,
                 if tab.is_active { 1 } else { 0 },
-                idx as i64
+                idx as i64,
+                prof
             ])
             .map_err(|e| e.to_string())?;
         }
@@ -108,7 +117,7 @@ pub fn load_session() -> Result<Vec<SessionTab>, String> {
     with_db(|conn| {
         let mut stmt = conn
             .prepare(
-                "SELECT tab_id, url, title, favicon, is_active
+                "SELECT tab_id, url, title, favicon, is_active, profile
                  FROM session_tabs
                  ORDER BY position ASC",
             )
@@ -123,6 +132,7 @@ pub fn load_session() -> Result<Vec<SessionTab>, String> {
                     title: row.get(2)?,
                     favicon: row.get(3)?,
                     is_active: is_active_int != 0,
+                    profile: row.get(5).ok(),
                 })
             })
             .map_err(|e| e.to_string())?;

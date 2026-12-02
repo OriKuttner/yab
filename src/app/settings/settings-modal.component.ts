@@ -11,6 +11,7 @@ export interface BrowserSettings {
   auto_hide_delay_ms: number;
   default_zoom: number;
   password_manager_enabled: boolean;
+  profiles: string[];
 }
 
 export const DEFAULT_SETTINGS: BrowserSettings = {
@@ -23,6 +24,7 @@ export const DEFAULT_SETTINGS: BrowserSettings = {
   auto_hide_delay_ms: 5000,
   default_zoom: 1.0,
   password_manager_enabled: true,
+  profiles: ["default", "work", "personal"],
 };
 
 @Component({
@@ -41,7 +43,24 @@ export class SettingsModalComponent {
   }>();
   @Output() clearBrowsingData = new EventEmitter<void>();
 
+  newProfileName = "";
+
   onUpdate<K extends keyof BrowserSettings>(key: K, value: BrowserSettings[K]) {
     this.settingChange.emit({ key, value });
+  }
+
+  addProfile() {
+    const clean = this.newProfileName.trim().replace(/[^a-zA-Z0-9_-]/g, "");
+    if (!clean || this.settings.profiles.includes(clean)) return;
+    this.onUpdate("profiles", [...this.settings.profiles, clean]);
+    this.newProfileName = "";
+  }
+
+  removeProfile(name: string) {
+    if (name === "default") return;
+    this.onUpdate(
+      "profiles",
+      this.settings.profiles.filter((p) => p !== name)
+    );
   }
 }

@@ -17,6 +17,7 @@ import {
   PermissionsModalComponent,
   SitePermissionEntry,
 } from "./permissions/permissions-modal.component";
+import { ProfilesModalComponent } from "./profiles/profiles-modal.component";
 
 export interface Tab {
   id: string;
@@ -28,6 +29,7 @@ export interface Tab {
   canGoForward?: boolean;
   isPlayingAudio?: boolean;
   isMuted?: boolean;
+  profile?: string;
 }
 
 export interface TlsCheckResult {
@@ -95,6 +97,7 @@ export interface DownloadItem {
     CertModalComponent,
     HistoryModalComponent,
     PermissionsModalComponent,
+    ProfilesModalComponent,
   ],
   templateUrl: "./app.component.html",
   styleUrl: "./app.component.css",
@@ -149,6 +152,8 @@ export class AppComponent {
   permissionRemember = signal<boolean>(true);
   sitePermissions = signal<SitePermissionEntry[]>([]);
   isPermissionsOpen = signal<boolean>(false);
+  selectedProfile = signal<string>("default");
+  isProfilesOpen = signal<boolean>(false);
 
   // UI state
   urlInputValue = signal<string>("");
@@ -443,7 +448,8 @@ export class AppComponent {
       !!this.certModalInfo() ||
       this.isHistoryOpen() ||
       !!this.permissionPrompt() ||
-      this.isPermissionsOpen()
+      this.isPermissionsOpen() ||
+      this.isProfilesOpen()
     ) {
       return;
     }
@@ -458,7 +464,8 @@ export class AppComponent {
         !this.certModalInfo() &&
         !this.isHistoryOpen() &&
         !this.permissionPrompt() &&
-        !this.isPermissionsOpen()
+        !this.isPermissionsOpen() &&
+        !this.isProfilesOpen()
       ) {
         if (this.hasFloatingPanel()) {
           // Keep the overlay visible for the floating panel (e.g. Find bar),
@@ -1193,7 +1200,8 @@ export class AppComponent {
         !this.certModalInfo() &&
         !this.isHistoryOpen() &&
         !this.permissionPrompt() &&
-        !this.isPermissionsOpen()
+        !this.isPermissionsOpen() &&
+        !this.isProfilesOpen()
       ) {
         try {
           const { invoke } = await import("@tauri-apps/api/core");
@@ -1418,13 +1426,14 @@ export class AppComponent {
     await this.createTab("", true);
   }
 
-  async createTab(url: string = "", forceOpenDrawer: boolean = false) {
+  async createTab(url: string = "", forceOpenDrawer: boolean = false, profile?: string) {
     this.autofillPrompt.set(null);
     this.isFindBarOpen.set(false);
     this.findMatchCount.set(null);
     this.isMenuOpen.set(false);
     this.zoomPercent.set(100);
     const finalId = "tab-" + Date.now() + "-" + Math.floor(Math.random() * 1000);
+    const tabProfile = profile || this.selectedProfile() || "default";
     const newTab: Tab = {
       id: finalId,
       title: url ? url : "New Tab",
@@ -1432,6 +1441,7 @@ export class AppComponent {
       isLoading: !!url,
       canGoBack: false,
       canGoForward: false,
+      profile: tabProfile,
     };
 
     // Register tab before invoking open_tab so fast load/title events always match this tabId
@@ -1443,7 +1453,7 @@ export class AppComponent {
     if (url) {
       try {
         const { invoke } = await import("@tauri-apps/api/core");
-        await invoke<string>("open_tab", { url, tabId: finalId });
+        await invoke<string>("open_tab", { url, tabId: finalId, profile: tabProfile });
       } catch (err) {
         console.error("Failed to open tab in Tauri:", err);
       }
@@ -1621,13 +1631,13 @@ export class AppComponent {
 
       if (this.settings().restore_session) {
         const sessionTabs = await invoke<
-          Array<{ tab_id: string; url: string; title: string; favicon: string; is_active: boolean }>
+          Array<{ tab_id: string; url: string; title: string; favicon: string; is_active: boolean; profile?: string }>
         >("load_session");
         if (sessionTabs && sessionTabs.length > 0 && this.tabs().length === 0) {
           let activeId: string | null = null;
           for (const st of sessionTabs) {
             if (!st.url) continue;
-            const createdId = await this.createTab(st.url);
+            const createdId = await this.createTab(st.url, false, st.profile || "default");
             if (st.is_active && createdId) {
               activeId = createdId;
             }
@@ -1658,6 +1668,7 @@ export class AppComponent {
           title: t.title || "",
           favicon: t.favicon || "",
           is_active: t.id === activeId,
+          profile: t.profile || "default",
         }));
       try {
         const { invoke } = await import("@tauri-apps/api/core");
@@ -2075,6 +2086,24 @@ export class AppComponent {
 
   async closePermissions() {
     this.isPermissionsOpen.set(false);
+    this.cdr.detectChanges();
+    await this.closeDrawerAndHide();
+  }
+
+  async openProfiles() {
+    this.clearAutoHideTimer();
+    this.isMenuOpen.set(false);
+    this.isDrawerOpen.set(false);
+    this.isProfilesOpen.set(true);
+    this.cdr.detectChanges();
+    try {
+      const { invoke } = await import("@tauri-apps/api/core");
+      await invoke("show_overlay", { mode: "full" });
+    } catch (_e) {}
+  }
+
+  async closeProfiles() {
+    this.isProfilesOpen.set(false);
     this.cdr.detectChanges();
     await this.closeDrawerAndHide();
   }

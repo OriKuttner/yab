@@ -1,0 +1,35 @@
+<div class="profiles-backdrop">
+  <div class="profiles-modal">
+    <div class="profiles-header">
+      <h2>Profiles</h2>
+      <button class="icon-btn" (click)="close.emit()" title="Close">✕</button>
+    </div>
+
+    <div class="profiles-toolbar">
+      <label class="profile-add-label">
+        <span>New profile:</span>
+        <input
+          type="text"
+          class="profile-input"
+          [value]="newProfileName"
+          (input)="newProfileName = $any($event.target).value"
+          (keydown.enter)="addProfile()"
+        />
+      </label>
+      <button class="btn-secondary" (click)="addProfile()">Add</button>
+    </div>
+
+    <div class="profiles-body">
+      @for (prof of profiles; track prof) {
+        <div class="profile-row">
+          <span class="profile-name">{{ prof }}</span>
+          @if (prof !== 'default') {
+            <button class="btn-danger" (click)="removeProfile(prof)">Remove</button>
+          } @else {
+            <span class="profile-default-tag">Default</span>
+          }
+        </div>
+      }
+    </div>
+  </div>
+</div>

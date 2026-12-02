@@ -1229,7 +1229,12 @@ fn build_error_page_html(failing_uri: &str, raw_error: &str) -> String {
 }
 
 #[tauri::command]
-pub fn open_tab(app: AppHandle, url: String, tab_id: Option<String>) -> Result<String, String> {
+pub fn open_tab(
+    app: AppHandle,
+    url: String,
+    tab_id: Option<String>,
+    profile: Option<String>,
+) -> Result<String, String> {
     let tab_id = tab_id.unwrap_or_else(|| {
         let tab_num = TAB_COUNTER.fetch_add(1, Ordering::SeqCst);
         format!("tab-{}", tab_num)
@@ -1571,14 +1576,29 @@ pub fn open_tab(app: AppHandle, url: String, tab_id: Option<String>) -> Result<S
         target: String,
     }
 
+    let profile_name = profile
+        .as_deref()
+        .unwrap_or("default")
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '-')
+        .collect::<String>();
+
+    let mut wv_builder = WebviewBuilder::new(&tab_id, WebviewUrl::External(parsed_url))
+        .user_agent(&get_user_agent())
+        .initialization_script(auto_recovery_script)
+        .initialization_script(new_tab_script);
+
+    if !profile_name.is_empty() && profile_name != "default" {
+        let profile_dir = crate::db::data_dir().join("profiles").join(&profile_name);
+        let _ = std::fs::create_dir_all(&profile_dir);
+        wv_builder = wv_builder.data_directory(profile_dir);
+    }
+
     let app_for_new_window = app.clone();
     let app_for_nav = app.clone();
     let tab_webview = main_window
         .add_child(
-            WebviewBuilder::new(&tab_id, WebviewUrl::External(parsed_url))
-                .user_agent(&get_user_agent())
-                .initialization_script(auto_recovery_script)
-                .initialization_script(new_tab_script)
+            wv_builder
                 .on_navigation(move |url| {
                     if url.scheme() == "yab-new-tab" {
                         let mut target_url = String::new();
@@ -2537,7 +2557,7 @@ pub fn navigate_tab(app: AppHandle, tab_id: String, url: String) -> Result<(), S
             .map_err(|e| e.to_string())?;
     } else {
         // New empty tab has no webview yet: create a dedicated child webview for this tab_id
-        open_tab(app.clone(), url, Some(tab_id))?;
+        open_tab(app.clone(), url, Some(tab_id), None)?;
     }
     Ok(())
 }

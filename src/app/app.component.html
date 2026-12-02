@@ -270,6 +270,11 @@
             <span class="menu-item-shortcut"></span>
           </button>
 
+          <button class="menu-item" (click)="openProfiles()">
+            <span class="menu-item-label">Profiles</span>
+            <span class="menu-item-shortcut"></span>
+          </button>
+
           <button class="menu-item" (click)="openSettings()">
             <span class="menu-item-label">Settings</span>
             <span class="menu-item-shortcut">Ctrl+,</span>
@@ -491,12 +496,24 @@
         <span>Tabs</span>
         <span class="tab-badge" *ngIf="tabs().length > 0">{{ tabs().length }}</span>
       </div>
-      <button class="new-tab-btn" (click)="createTab()" title="New Tab">
-        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-          <line x1="12" y1="5" x2="12" y2="19"/>
-          <line x1="5" y1="12" x2="19" y2="12"/>
-        </svg>
-      </button>
+      <div style="display: flex; align-items: center; gap: 6px;">
+        <select
+          class="profile-select"
+          [value]="selectedProfile()"
+          (change)="selectedProfile.set($any($event.target).value)"
+          title="Profile for new tabs"
+        >
+          @for (prof of settings().profiles; track prof) {
+            <option [value]="prof">{{ prof }}</option>
+          }
+        </select>
+        <button class="new-tab-btn" (click)="createTab()" title="New Tab">
+          <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+            <line x1="12" y1="5" x2="12" y2="19"/>
+            <line x1="5" y1="12" x2="19" y2="12"/>
+          </svg>
+        </button>
+      </div>
     </div>
 
     <div class="tab-list">
@@ -524,6 +541,10 @@
         </div>
 
         <span class="tab-name" [title]="tab.title">{{ tab.title }}</span>
+
+        @if (tab.profile && tab.profile !== 'default') {
+          <span class="tab-profile-badge">{{ tab.profile }}</span>
+        }
 
         @if (tab.isPlayingAudio || tab.isMuted) {
           <button
@@ -696,6 +717,14 @@
         [permissions]="sitePermissions()"
         (close)="closePermissions()"
         (resetPermission)="deleteSitePermission($event)"
+      />
+    }
+
+    @if (isProfilesOpen()) {
+      <app-profiles-modal
+        [profiles]="settings().profiles"
+        (close)="closeProfiles()"
+        (profilesChange)="updateSetting('profiles', $event)"
       />
     }
 
