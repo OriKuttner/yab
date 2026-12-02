@@ -285,6 +285,10 @@
             <span class="menu-item-shortcut">Ctrl+,</span>
           </button>
 
+          <button class="menu-item" (click)="openAbout()">
+            <span class="menu-item-label">About Vector</span>
+          </button>
+
           <div class="menu-zoom-row">
             <span class="menu-item-label">Zoom</span>
             <div class="menu-zoom-controls">
@@ -647,8 +651,9 @@
         <div class="brand-logo">
           <img src="assets/icon.png" alt="Vector Browser" class="logo-image" />
         </div>
-        <h1 class="brand-title">Vector browser</h1>
+        <h1 class="brand-title">Vector Browser</h1>
         <p class="brand-subtitle">Yet Another Browser</p>
+        <p class="brand-description">A fast lightweight browser with native MCP support</p>
 
         <div class="shortcuts-guide">
           <div class="shortcut-item">
@@ -764,6 +769,9 @@
       />
     }
 
+    @if (isAboutOpen()) {
+      <app-about-modal (close)="closeAbout()" />
+    }
     @if (permissionPrompt()) {
       <div class="permission-card">
         <div class="permission-header">

@@ -18,6 +18,7 @@ import {
   SitePermissionEntry,
 } from "./permissions/permissions-modal.component";
 import { ProfilesModalComponent } from "./profiles/profiles-modal.component";
+import { AboutModalComponent } from "./about/about-modal.component";
 
 export interface Tab {
   id: string;
@@ -99,6 +100,7 @@ export interface DownloadItem {
     HistoryModalComponent,
     PermissionsModalComponent,
     ProfilesModalComponent,
+    AboutModalComponent,
   ],
   templateUrl: "./app.component.html",
   styleUrl: "./app.component.css",
@@ -113,6 +115,7 @@ export class AppComponent {
   // Settings & Session state
   settings = signal<BrowserSettings>({ ...DEFAULT_SETTINGS });
   isSettingsOpen = signal<boolean>(false);
+  isAboutOpen = signal<boolean>(false);
   private sessionSaveTimeout: any = null;
 
   // Bookmarks state
@@ -450,7 +453,8 @@ export class AppComponent {
       this.isHistoryOpen() ||
       !!this.permissionPrompt() ||
       this.isPermissionsOpen() ||
-      this.isProfilesOpen()
+      this.isProfilesOpen() ||
+      this.isAboutOpen()
     ) {
       return;
     }
@@ -466,7 +470,8 @@ export class AppComponent {
         !this.isHistoryOpen() &&
         !this.permissionPrompt() &&
         !this.isPermissionsOpen() &&
-        !this.isProfilesOpen()
+        !this.isProfilesOpen() &&
+        !this.isAboutOpen()
       ) {
         if (this.hasFloatingPanel()) {
           // Keep the overlay visible for the floating panel (e.g. Find bar),
@@ -1209,7 +1214,8 @@ export class AppComponent {
         !this.isHistoryOpen() &&
         !this.permissionPrompt() &&
         !this.isPermissionsOpen() &&
-        !this.isProfilesOpen()
+        !this.isProfilesOpen() &&
+        !this.isAboutOpen()
       ) {
         try {
           const { invoke } = await import("@tauri-apps/api/core");
@@ -2141,6 +2147,24 @@ export class AppComponent {
 
   async closeProfiles() {
     this.isProfilesOpen.set(false);
+    this.cdr.detectChanges();
+    await this.closeDrawerAndHide();
+  }
+
+  async openAbout() {
+    this.clearAutoHideTimer();
+    this.isMenuOpen.set(false);
+    this.isDrawerOpen.set(false);
+    this.isAboutOpen.set(true);
+    this.cdr.detectChanges();
+    try {
+      const { invoke } = await import("@tauri-apps/api/core");
+      await invoke("show_overlay", { mode: "full" });
+    } catch (_e) {}
+  }
+
+  async closeAbout() {
+    this.isAboutOpen.set(false);
     this.cdr.detectChanges();
     await this.closeDrawerAndHide();
   }

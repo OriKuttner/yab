@@ -457,10 +457,17 @@ body, html {
 }
 
 .brand-subtitle {
-  font-size: 14px;
+  font-size: 15px;
+  font-weight: 500;
+  color: #475569;
+  margin: 4px 0 0 0;
+}
+
+.brand-description {
+  font-size: 13px;
   font-weight: 400;
   color: #64748b;
-  margin: 0 0 24px 0;
+  margin: 6px 0 24px 0;
 }
 
 .shortcuts-guide {
