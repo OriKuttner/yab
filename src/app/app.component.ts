@@ -20,6 +20,7 @@ import {
 import { ProfilesModalComponent } from "./profiles/profiles-modal.component";
 import { SiteSettingsModalComponent } from "./site-settings/site-settings-modal.component";
 import { AboutModalComponent } from "./about/about-modal.component";
+import { PwaModalComponent } from "./pwa/pwa-modal.component";
 
 export interface Tab {
   id: string;
@@ -103,6 +104,7 @@ export interface DownloadItem {
     ProfilesModalComponent,
     AboutModalComponent,
     SiteSettingsModalComponent,
+    PwaModalComponent,
   ],
   templateUrl: "./app.component.html",
   styleUrl: "./app.component.css",
@@ -118,6 +120,7 @@ export class AppComponent {
   settings = signal<BrowserSettings>({ ...DEFAULT_SETTINGS });
   isSettingsOpen = signal<boolean>(false);
   isAboutOpen = signal<boolean>(false);
+  isPwaModalOpen = signal<boolean>(false);
   private sessionSaveTimeout: any = null;
 
   // Bookmarks state
@@ -458,7 +461,8 @@ export class AppComponent {
       this.isPermissionsOpen() ||
       this.isSiteSettingsOpen() ||
       this.isProfilesOpen() ||
-      this.isAboutOpen()
+      this.isAboutOpen() ||
+      this.isPwaModalOpen()
     ) {
       return;
     }
@@ -476,7 +480,8 @@ export class AppComponent {
         !this.isPermissionsOpen() &&
         !this.isSiteSettingsOpen() &&
         !this.isProfilesOpen() &&
-        !this.isAboutOpen()
+        !this.isAboutOpen() &&
+        !this.isPwaModalOpen()
       ) {
         if (this.hasFloatingPanel()) {
           // Keep the overlay visible for the floating panel (e.g. Find bar),
@@ -1222,7 +1227,8 @@ export class AppComponent {
         !this.isPermissionsOpen() &&
         !this.isSiteSettingsOpen() &&
         !this.isProfilesOpen() &&
-        !this.isAboutOpen()
+        !this.isAboutOpen() &&
+        !this.isPwaModalOpen()
       ) {
         try {
           const { invoke } = await import("@tauri-apps/api/core");
@@ -1748,6 +1754,24 @@ export class AppComponent {
     }
   }
 
+  async openPwaModal() {
+    this.clearAutoHideTimer();
+    this.isMenuOpen.set(false);
+    this.isDrawerOpen.set(false);
+    this.isPwaModalOpen.set(true);
+    this.cdr.detectChanges();
+    try {
+      const { invoke } = await import("@tauri-apps/api/core");
+      await invoke("show_overlay", { mode: "full" });
+    } catch (_e) {}
+  }
+
+  async closePwaModal() {
+    this.isPwaModalOpen.set(false);
+    this.cdr.detectChanges();
+    await this.closeDrawerAndHide();
+  }
+
   async openSettings() {
     this.clearAutoHideTimer();
     this.isMenuOpen.set(false);
@@ -1855,7 +1879,8 @@ export class AppComponent {
       !this.hasFloatingPanel() &&
       !this.isSettingsOpen() &&
       !this.isSiteSettingsOpen() &&
-      !this.isBookmarksOpen();
+      !this.isBookmarksOpen() &&
+      !this.isPwaModalOpen();
 
     if (overlayWasHidden) {
       try {
@@ -1875,7 +1900,8 @@ export class AppComponent {
         !this.hasFloatingPanel() &&
         !this.isSettingsOpen() &&
         !this.isSiteSettingsOpen() &&
-        !this.isBookmarksOpen()
+        !this.isBookmarksOpen() &&
+        !this.isPwaModalOpen()
       ) {
         await this.closeDrawerAndHide();
       }

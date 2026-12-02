@@ -1,0 +1,76 @@
+<div class="pwa-backdrop" (click)="close.emit()">
+  <div class="pwa-modal" (click)="$event.stopPropagation()">
+    <button class="close-btn" (click)="close.emit()" title="Close" aria-label="Close">
+      <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+        <line x1="18" y1="6" x2="6" y2="18"></line>
+        <line x1="6" y1="6" x2="18" y2="18"></line>
+      </svg>
+    </button>
+
+    <div class="pwa-header">
+      <div class="pwa-icon-wrapper">
+        <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <rect x="2" y="3" width="20" height="14" rx="2" ry="2"></rect>
+          <line x1="8" y1="21" x2="16" y2="21"></line>
+          <line x1="12" y1="17" x2="12" y2="21"></line>
+        </svg>
+      </div>
+      <div>
+        <h2 class="pwa-title">PWA Applications</h2>
+        <div class="pwa-subtitle">Manage installed applications, data storage, and shortcuts</div>
+      </div>
+    </div>
+
+    <!-- Alert / notification message -->
+    <div *ngIf="actionMessage" class="pwa-alert" [class.pwa-alert-success]="actionMessageType === 'success'" [class.pwa-alert-error]="actionMessageType === 'error'" (click)="actionMessage = null" style="cursor: pointer;" title="Click to dismiss">
+      <span>{{ actionMessage }}</span>
+      <span style="font-weight: bold; margin-left: 8px;">&times;</span>
+    </div>
+
+    <div class="pwa-content">
+      <div *ngIf="isLoading" class="pwa-loading">
+        Loading installed applications...
+      </div>
+
+      <div *ngIf="!isLoading && installedApps.length === 0" class="pwa-empty">
+        <div class="empty-icon">📦</div>
+        <div class="empty-title">No PWA Applications Installed</div>
+        <div class="empty-desc">Install Progressive Web Apps from supported websites to access them quickly from your desktop.</div>
+      </div>
+
+      <div *ngIf="!isLoading && installedApps.length > 0" class="pwa-list">
+        <div *ngFor="let app of installedApps" class="pwa-item">
+          <div class="pwa-app-icon">
+            <img *ngIf="app.icon" [src]="app.icon" [alt]="app.name" />
+            <div *ngIf="!app.icon" class="pwa-app-fallback-icon">🌐</div>
+          </div>
+          <div class="pwa-app-info">
+            <div class="pwa-app-name">{{ app.name }}</div>
+            <div class="pwa-app-url" [title]="app.url">{{ app.url }}</div>
+          </div>
+          <div class="pwa-app-actions">
+            <button class="btn-action btn-clear" (click)="clearData(app)" title="Clear local storage, IndexedDB, and cookies">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <path d="M3 6h18"></path>
+                <path d="M19 6v14a2 2 0 0 1-2 2H7a2 2 0 0 1-2-2V6m3 0V4a2 2 0 0 1 2-2h4a2 2 0 0 1 2 2v2"></path>
+              </svg>
+              <span>Clear Data</span>
+            </button>
+            <button class="btn-action btn-uninstall" (click)="uninstall(app)" title="Uninstall app and remove shortcuts">
+              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <circle cx="12" cy="12" r="10"></circle>
+                <line x1="15" y1="9" x2="9" y2="15"></line>
+                <line x1="9" y1="9" x2="15" y2="15"></line>
+              </svg>
+              <span>Uninstall</span>
+            </button>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <div class="pwa-footer">
+      <button class="btn-close" (click)="close.emit()">Close</button>
+    </div>
+  </div>
+</div>

@@ -361,3 +361,172 @@ pub const PWA_INJECTION_SCRIPT: &str = r#"
     setTimeout(dispatchPrompt, 3000);
 })();
 "#;
+
+fn to_base64(bytes: &[u8]) -> String {
+    const CHARSET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut result = String::with_capacity((bytes.len() + 2) / 3 * 4);
+    for chunk in bytes.chunks(3) {
+        let b0 = chunk[0] as usize;
+        let b1 = if chunk.len() > 1 { chunk[1] as usize } else { 0 };
+        let b2 = if chunk.len() > 2 { chunk[2] as usize } else { 0 };
+        let n = (b0 << 16) | (b1 << 8) | b2;
+        result.push(CHARSET[(n >> 18) & 63] as char);
+        result.push(CHARSET[(n >> 12) & 63] as char);
+        if chunk.len() > 1 {
+            result.push(CHARSET[(n >> 6) & 63] as char);
+        } else {
+            result.push('=');
+        }
+        if chunk.len() > 2 {
+            result.push(CHARSET[n & 63] as char);
+        } else {
+            result.push('=');
+        }
+    }
+    result
+}
+
+#[derive(serde::Serialize, serde::Deserialize, Clone, Debug)]
+pub struct InstalledPwaApp {
+    pub id: String,
+    pub name: String,
+    pub url: String,
+    pub icon: String,
+    pub desktop_file: String,
+}
+
+#[tauri::command]
+pub async fn list_installed_pwas() -> Result<Vec<InstalledPwaApp>, String> {
+    let mut apps = Vec::new();
+    let home = std::env::var("HOME").map_err(|e| e.to_string())?;
+    let apps_dir = std::path::Path::new(&home).join(".local/share/applications");
+    if !apps_dir.exists() {
+        return Ok(apps);
+    }
+
+    if let Ok(entries) = std::fs::read_dir(&apps_dir) {
+        for entry in entries.flatten() {
+            let fname = entry.file_name().to_string_lossy().to_string();
+            if fname.starts_with("yab-pwa-") && fname.ends_with(".desktop") {
+                let content = std::fs::read_to_string(entry.path()).unwrap_or_default();
+                let mut name = String::new();
+                let mut url = String::new();
+                let mut icon_path = String::new();
+
+                for line in content.lines() {
+                    let trimmed = line.trim();
+                    if trimmed.starts_with("Name=") && name.is_empty() {
+                        name = trimmed[5..].to_string();
+                    } else if trimmed.starts_with("Exec=") {
+                        if let Some(pos) = trimmed.find("--pwa=") {
+                            let raw_url = &trimmed[pos + 6..];
+                            url = raw_url.trim_matches('"').trim_matches('\'').to_string();
+                        }
+                    } else if trimmed.starts_with("Icon=") {
+                        icon_path = trimmed[5..].to_string();
+                    }
+                }
+
+                if !name.is_empty() || !url.is_empty() {
+                    let mut icon_data = String::new();
+                    if !icon_path.is_empty() {
+                        if let Ok(bytes) = std::fs::read(&icon_path) {
+                            icon_data = format!("data:image/png;base64,{}", to_base64(&bytes));
+                        }
+                    }
+
+                    apps.push(InstalledPwaApp {
+                        id: fname.clone(),
+                        name: if name.is_empty() { fname.clone() } else { name },
+                        url,
+                        icon: icon_data,
+                        desktop_file: fname,
+                    });
+                }
+            }
+        }
+    }
+
+    Ok(apps)
+}
+
+#[tauri::command]
+pub async fn uninstall_pwa(desktop_file: String) -> Result<(), String> {
+    let home = std::env::var("HOME").map_err(|e| e.to_string())?;
+    let apps_dir = std::path::Path::new(&home).join(".local/share/applications");
+    let desktop_dir = std::path::Path::new(&home).join("Desktop");
+    let icons_dir = std::path::Path::new(&home).join(".local/share/yab/icons");
+
+    let safe_desktop = desktop_file.trim_start_matches('/').to_string();
+    let app_desktop = apps_dir.join(&safe_desktop);
+    let user_desktop = desktop_dir.join(&safe_desktop);
+
+    let _ = std::fs::remove_file(&app_desktop);
+    let _ = std::fs::remove_file(&user_desktop);
+
+    let icon_stem = safe_desktop.trim_end_matches(".desktop");
+    let icon_file = icons_dir.join(format!("{}.png", icon_stem));
+    let _ = std::fs::remove_file(&icon_file);
+
+    let _ = std::process::Command::new("update-desktop-database")
+        .arg(&apps_dir)
+        .output();
+
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn clear_pwa_storage(url: String) -> Result<(), String> {
+    let domain = if let Ok(parsed) = url::Url::parse(&url) {
+        parsed.host_str().unwrap_or("").to_string()
+    } else {
+        url.trim_start_matches("https://")
+            .trim_start_matches("http://")
+            .split('/')
+            .next()
+            .unwrap_or("")
+            .to_string()
+    };
+
+    if domain.is_empty() {
+        return Err("Invalid URL/Domain".to_string());
+    }
+
+    let clean_domain = domain.trim_start_matches("www.").to_lowercase();
+
+    // 1. Clear cookies
+    let _ = crate::eval::clear_site_cookies(clean_domain.clone()).await;
+
+    // 2. Clear LocalStorage and IndexedDB files across all profiles
+    let home = std::env::var("HOME").map_err(|e| e.to_string())?;
+    let data_dir = std::path::Path::new(&home).join(".local/share/yab");
+    let config_dir = std::path::Path::new(&home).join(".config/yab");
+
+    for base in &[data_dir, config_dir] {
+        let ls_dir = base.join("localstorage");
+        if ls_dir.exists() {
+            if let Ok(entries) = std::fs::read_dir(&ls_dir) {
+                for entry in entries.flatten() {
+                    let fname = entry.file_name().to_string_lossy().to_string();
+                    if fname.contains(&clean_domain) && fname.ends_with(".localstorage") {
+                        let _ = std::fs::remove_file(entry.path());
+                    }
+                }
+            }
+        }
+
+        let idb_dir = base.join("databases/indexeddb/v1");
+        if idb_dir.exists() {
+            if let Ok(entries) = std::fs::read_dir(&idb_dir) {
+                for entry in entries.flatten() {
+                    let origin_name = entry.file_name().to_string_lossy().to_string();
+                    if origin_name.contains(&clean_domain) {
+                        let _ = std::fs::remove_dir_all(entry.path());
+                    }
+                }
+            }
+        }
+    }
+
+    Ok(())
+}

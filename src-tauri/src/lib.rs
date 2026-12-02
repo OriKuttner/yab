@@ -254,7 +254,10 @@ pub fn run() {
             eval::clear_site_cookies,
             eval::get_site_storage_data,
             eval::eval_js_in_tab,
-            pwa::install_pwa
+            pwa::install_pwa,
+            pwa::list_installed_pwas,
+            pwa::uninstall_pwa,
+            pwa::clear_pwa_storage
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

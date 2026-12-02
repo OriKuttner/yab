@@ -285,6 +285,10 @@
             <span class="menu-item-shortcut">Ctrl+,</span>
           </button>
 
+          <button class="menu-item" (click)="openPwaModal()">
+            <span class="menu-item-label">PWA Applications</span>
+          </button>
+
           <button class="menu-item" (click)="openAbout()">
             <span class="menu-item-label">About Vector</span>
           </button>
@@ -795,6 +799,10 @@
 
     @if (toastMessage()) {
       <div class="toast-pill">{{ toastMessage() }}</div>
+    }
+
+    @if (isPwaModalOpen()) {
+      <app-pwa-modal (close)="closePwaModal()" />
     }
 
     <!-- Active tab webview renders directly inside the main window beneath this transparent overlay -->
