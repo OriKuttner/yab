@@ -1,0 +1,11 @@
+[Desktop Entry]
+Categories=Network;WebBrowser;
+Comment=Fast and lightweight browser with native MCP support
+Exec={{exec}} %U
+Icon={{icon}}
+Name=Vector Browser
+GenericName=Web Browser
+Terminal=false
+Type=Application
+MimeType=text/html;text/xml;application/xhtml+xml;x-scheme-handler/http;x-scheme-handler/https;
+StartupNotify=true

@@ -162,7 +162,6 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             greet,
-            tabs::get_user_agent,
             tabs::open_tab,
             tabs::open_downloaded_file,
             tabs::show_in_folder,
@@ -210,7 +209,10 @@ pub fn run() {
             tabs::set_tab_muted,
             tabs::get_site_permissions,
             tabs::delete_site_permission,
-            tabs::open_devtools
+            tabs::open_devtools,
+            tabs::get_user_agent,
+            tabs::set_user_agent,
+            tabs::get_default_user_agent
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

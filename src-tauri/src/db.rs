@@ -122,3 +122,32 @@ where
         .map_err(|_| "Failed to acquire database lock".to_string())?;
     f(&guard)
 }
+
+pub fn get_setting(key: &str) -> Option<String> {
+    with_db(|conn| {
+        let mut stmt = conn
+            .prepare("SELECT value FROM settings WHERE key = ?1")
+            .map_err(|e| e.to_string())?;
+        let mut rows = stmt
+            .query([key])
+            .map_err(|e| e.to_string())?;
+        if let Some(row) = rows.next().map_err(|e| e.to_string())? {
+            let val: String = row.get(0).map_err(|e| e.to_string())?;
+            Ok(Some(val))
+        } else {
+            Ok(None)
+        }
+    })
+    .unwrap_or(None)
+}
+
+pub fn set_setting(key: &str, value: &str) -> Result<(), String> {
+    with_db(|conn| {
+        conn.execute(
+            "INSERT INTO settings (key, value) VALUES (?1, ?2) ON CONFLICT(key) DO UPDATE SET value = excluded.value",
+            [key, value],
+        )
+        .map_err(|e| format!("Failed to save setting {}: {}", key, e))?;
+        Ok(())
+    })
+}

@@ -31,7 +31,7 @@ pub fn configure_persistent_cookies(mgr: &webkit2gtk::WebsiteDataManager) {
 
     if let Some(cookie_mgr) = mgr.cookie_manager() {
         if let Ok(home) = std::env::var("HOME") {
-            let data_dir = std::path::PathBuf::from(home).join(".local/share/com.ori.tauri-app");
+            let data_dir = std::path::PathBuf::from(home).join(".local/share/yab");
             let _ = std::fs::create_dir_all(&data_dir);
             let cookie_db = data_dir.join("cookies.sqlite");
             if let Some(path_str) = cookie_db.to_str() {
@@ -977,11 +977,54 @@ pub fn check_tls_certificate(url: String) -> TlsCheckResult {
 
 #[tauri::command]
 pub fn get_user_agent() -> String {
+    if let Some(custom) = crate::db::get_setting("user_agent") {
+        let trimmed = custom.trim();
+        if !trimmed.is_empty() {
+            return trimmed.to_string();
+        }
+    }
+    get_default_user_agent()
+}
+
+#[tauri::command]
+pub fn get_default_user_agent() -> String {
     let version = env!("CARGO_PKG_VERSION");
     format!(
         "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36 VectorBrowser/{}",
         version
     )
+}
+
+#[tauri::command]
+pub fn set_user_agent(app: tauri::AppHandle, user_agent: String) -> Result<(), String> {
+    let trimmed = user_agent.trim().to_string();
+    crate::db::set_setting("user_agent", &trimmed)?;
+
+    let effective_ua = if trimmed.is_empty() {
+        get_default_user_agent()
+    } else {
+        trimmed
+    };
+
+    #[cfg(target_os = "linux")]
+    {
+        use webkit2gtk::WebViewExt;
+        use webkit2gtk::SettingsExt;
+
+        for (label, webview) in app.webviews() {
+            if label != "overlay" {
+                let ua_clone = effective_ua.clone();
+                let _ = webview.with_webview(move |platform_webview| {
+                    let inner = platform_webview.inner();
+                    if let Some(settings) = inner.settings() {
+                        settings.set_user_agent(Some(&ua_clone));
+                    }
+                });
+            }
+        }
+    }
+
+    Ok(())
 }
 
 #[cfg(target_os = "linux")]
@@ -2733,7 +2776,7 @@ pub fn clear_browsing_data(app: AppHandle) -> Result<(), String> {
     }
 
     if let Ok(home) = std::env::var("HOME") {
-        let base_path = std::path::PathBuf::from(home).join(".local/share/com.ori.tauri-app");
+        let base_path = std::path::PathBuf::from(home).join(".local/share/yab");
         let dirs_to_remove = ["WebKitCache", "serviceworkers", "CacheStorage", "storage"];
         for dir in &dirs_to_remove {
             let target = base_path.join(dir);

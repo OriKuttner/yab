@@ -99,6 +99,67 @@
           <button class="settings-btn-danger" (click)="clearBrowsingData.emit()">Clear Data</button>
         </div>
       </section>
+
+      <!-- User-Agent Section -->
+      <section class="settings-section">
+        <h3>User-Agent & Emulation</h3>
+        <p class="settings-hint">
+          Customize the browser's User-Agent string to emulate mobile devices, tablets, or other desktop browsers.
+        </p>
+
+        <div class="settings-block">
+          <label class="settings-label">Preset Templates</label>
+          <select
+            class="settings-select"
+            [ngModel]="selectedPreset"
+            (ngModelChange)="onPresetChange($event)"
+          >
+            <option value="custom" disabled>-- Choose a preset or customize below --</option>
+            <option *ngFor="let preset of uaPresets" [value]="preset.value">
+              {{ preset.label }}
+            </option>
+          </select>
+        </div>
+
+        <div class="settings-block">
+          <label class="settings-label">User-Agent String</label>
+          <textarea
+            class="settings-textarea"
+            rows="3"
+            [(ngModel)]="customUserAgent"
+            placeholder="Enter custom User-Agent string..."
+          ></textarea>
+        </div>
+
+        <div class="settings-actions-row">
+          <button
+            class="settings-btn-primary"
+            (click)="applyUserAgent()"
+            [disabled]="uaSaveStatus === 'saving'"
+          >
+            {{ uaSaveStatus === 'saving' ? 'Applying...' : 'Apply & Save' }}
+          </button>
+          <button
+            class="settings-btn-secondary"
+            (click)="resetUserAgent()"
+            [disabled]="uaSaveStatus === 'saving'"
+          >
+            Reset to Default
+          </button>
+          <span
+            *ngIf="uaSaveStatus === 'saved'"
+            class="settings-status-success"
+          >
+            ✓ {{ uaSaveMessage }}
+          </span>
+          <span
+            *ngIf="uaSaveStatus === 'error'"
+            class="settings-status-error"
+          >
+            ✗ {{ uaSaveMessage }}
+          </span>
+        </div>
+      </section>
     </div>
   </div>
 </div>

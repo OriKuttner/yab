@@ -1,8 +1,8 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "Vector Browser",
-  "version": "0.1.0",
-  "identifier": "com.ori.tauri-app",
+  "productName": "yab",
+  "version": "0.1.6",
+  "identifier": "com.heliconbooks.yab",
   "build": {
     "beforeDevCommand": "npm run start",
     "devUrl": "http://localhost:1420",
@@ -17,7 +17,10 @@
   },
   "bundle": {
     "active": true,
-    "targets": ["deb", "appimage"],
+    "targets": [
+      "deb",
+      "appimage"
+    ],
     "icon": [
       "icons/32x32.png",
       "icons/128x128.png",
@@ -25,7 +28,6 @@
       "icons/icon.icns",
       "icons/icon.ico"
     ],
-    "category": "WebBrowser",
     "shortDescription": "Yet Another Browser - A fast, lightweight dual-control browser with native MCP support",
     "longDescription": "Vector Browser (YAB) is a modern, ultra-fast web browser built with Tauri v2, WebKitGTK, and Angular. It features dual human and AI control via native Model Context Protocol (MCP) server integration, zero-chrome immersive UI, and a minimal memory footprint.",
     "copyright": "Copyright (c) 2026 Ori Kuttner",
@@ -36,7 +38,8 @@
           "libgtk-3-0",
           "libcairo2"
         ],
-        "section": "web"
+        "section": "web",
+        "desktopTemplate": "yab.desktop"
       }
     }
   }

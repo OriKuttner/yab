@@ -4163,33 +4163,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "tauri-app"
-version = "0.1.0"
-dependencies = [
- "axum",
- "chacha20poly1305",
- "futures-util",
- "gdk",
- "glib",
- "gtk",
- "keyring",
- "rand 0.8.8",
- "reqwest 0.12.28",
- "rusqlite",
- "serde",
- "serde_json",
- "tauri",
- "tauri-build",
- "tauri-plugin-opener",
- "tokio",
- "tokio-stream",
- "tower-http 0.7.1",
- "url",
- "uuid",
- "webkit2gtk",
-]
-
-[[package]]
 name = "tauri-build"
 version = "2.8.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5588,6 +5561,33 @@ checksum = "ec1cdab258fb55c0da61328dc52c8764709b249011b2cad0454c72f0bf10a1f6"
 dependencies = [
  "libc",
  "windows-sys 0.59.0",
+]
+
+[[package]]
+name = "yab"
+version = "0.1.6"
+dependencies = [
+ "axum",
+ "chacha20poly1305",
+ "futures-util",
+ "gdk",
+ "glib",
+ "gtk",
+ "keyring",
+ "rand 0.8.8",
+ "reqwest 0.12.28",
+ "rusqlite",
+ "serde",
+ "serde_json",
+ "tauri",
+ "tauri-build",
+ "tauri-plugin-opener",
+ "tokio",
+ "tokio-stream",
+ "tower-http 0.7.1",
+ "url",
+ "uuid",
+ "webkit2gtk",
 ]
 
 [[package]]
