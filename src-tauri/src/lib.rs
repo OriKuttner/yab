@@ -6,6 +6,7 @@ pub mod db;
 pub mod eval;
 pub mod history;
 pub mod mcp;
+pub mod pwa;
 pub mod settings;
 pub mod tabs;
 
@@ -18,6 +19,28 @@ fn greet(name: &str) -> String {
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
+        .plugin(tauri_plugin_single_instance::init(|app, argv, _cwd| {
+            // Check if invoked with --pwa=<url>
+            let mut pwa_url = None;
+            for arg in &argv {
+                if let Some(url) = arg.strip_prefix("--pwa=") {
+                    pwa_url = Some(url.to_string());
+                    break;
+                }
+            }
+
+            if let Some(url) = pwa_url {
+                let _ = pwa::open_pwa_window(app, &url, None);
+            } else {
+                if let Some(main_window) = app.get_window("main") {
+                    let _ = main_window.unminimize();
+                    let _ = main_window.set_focus();
+                }
+                if let Some(overlay) = app.get_webview_window("overlay") {
+                    let _ = overlay.set_focus();
+                }
+            }
+        }))
         .plugin(tauri_plugin_opener::init())
         .setup(|app| {
             #[cfg(target_os = "linux")]
@@ -159,6 +182,18 @@ pub fn run() {
             // Start native MCP server on port 3567
             crate::mcp::start_mcp_server(app.handle().clone());
 
+            // Check if initial startup requested a PWA window
+            let mut startup_pwa = None;
+            for arg in std::env::args() {
+                if let Some(url) = arg.strip_prefix("--pwa=") {
+                    startup_pwa = Some(url.to_string());
+                    break;
+                }
+            }
+            if let Some(url) = startup_pwa {
+                let _ = pwa::open_pwa_window(app.handle(), &url, None);
+            }
+
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -218,7 +253,8 @@ pub fn run() {
             eval::delete_site_cookie,
             eval::clear_site_cookies,
             eval::get_site_storage_data,
-            eval::eval_js_in_tab
+            eval::eval_js_in_tab,
+            pwa::install_pwa
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");

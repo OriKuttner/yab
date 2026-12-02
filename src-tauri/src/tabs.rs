@@ -1830,10 +1830,13 @@ pub fn open_tab(
             }
 
             // Enable WebKitGTK developer extras (Web Inspector + "Inspect Element" context menu item)
+            // and configure standard modern browser User-Agent (includes Chrome token so PWAs don't misidentify as Safari/iOS)
             {
                 use webkit2gtk::{SettingsExt, WebViewExt};
                 if let Some(settings) = WebViewExt::settings(&wv) {
                     settings.set_enable_developer_extras(true);
+                    let ua = get_user_agent();
+                    settings.set_user_agent(Some(&ua));
                 }
             }
 
@@ -1966,6 +1969,53 @@ pub fn open_tab(
                         }
                     },
                 );
+
+                // PWA install bridge
+                let app_for_pwa = app_handle.clone();
+                ucm.register_script_message_handler("vectorPwa");
+                ucm.connect_script_message_received(
+                    Some("vectorPwa"),
+                    move |_manager, js_result| {
+                        let raw = js_result
+                            .js_value()
+                            .map(|v| v.to_string())
+                            .unwrap_or_default();
+                        if let Ok(val) = serde_json::from_str::<serde_json::Value>(&raw) {
+                            let action = val.get("action").and_then(|a| a.as_str()).unwrap_or("");
+                            if action == "log" {
+                                if let Some(msg) = val.get("message").and_then(|m| m.as_str()) {
+                                    println!("[PWA Debug Webview] {}", msg);
+                                }
+                            } else if action == "install" {
+                                let name = val.get("name").and_then(|n| n.as_str()).unwrap_or("Web App");
+                                let url = val.get("url").and_then(|u| u.as_str()).unwrap_or("");
+                                let icon = val.get("icon_url").and_then(|i| i.as_str());
+                                println!("[PWA Debug] Received install request for '{}' ({})", name, url);
+                                let _ = crate::pwa::install_pwa_internal(name, url, icon);
+                                
+                                // Open the PWA standalone window immediately upon installation
+                                let app = app_for_pwa.clone();
+                                let target_url = url.to_string();
+                                let app_name = name.to_string();
+                                tauri::async_runtime::spawn(async move {
+                                    let _ = crate::pwa::open_pwa_window(&app, &target_url, Some(&app_name));
+                                });
+                            }
+                        } else {
+                            println!("[PWA Debug] Non-JSON message received: {}", raw);
+                        }
+                    },
+                );
+
+                use webkit2gtk::{UserContentInjectedFrames, UserScript, UserScriptInjectionTime};
+                let pwa_script = UserScript::new(
+                    crate::pwa::PWA_INJECTION_SCRIPT,
+                    UserContentInjectedFrames::AllFrames,
+                    UserScriptInjectionTime::Start,
+                    &[],
+                    &[],
+                );
+                ucm.add_script(&pwa_script);
             }
 
             // Sync webpage favicon to both the Angular tab drawer and the OS window icon
@@ -2059,6 +2109,11 @@ pub fn open_tab(
                             }
                         }
                         sync_webview_favicon(&app_for_load, &id_for_load, webview);
+
+                        // Inject PWA detection and beforeinstallprompt event bridge
+                        if let Some(twv) = app_for_load.get_webview(&id_for_load) {
+                            let _ = twv.eval(crate::pwa::PWA_INJECTION_SCRIPT);
+                        }
                     }
                 }
             });
