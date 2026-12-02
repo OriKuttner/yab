@@ -99,8 +99,6 @@
         (keydown)="onUrlInputKeydown($event)"
       />
 
-      <span class="shortcut-hint">Ctrl + L</span>
-
       @if (hasActiveWebpage()) {
         <button
           class="icon-btn"
@@ -186,16 +184,6 @@
         </svg>
       </button>
 
-      <!-- AI Co-Pilot Toggle -->
-      <button
-        class="ai-btn"
-        [class.active]="isAiModeActive()"
-        (click)="toggleAiMode()"
-        title="Toggle AI Co-Pilot (MCP)"
-      >
-        <span class="ai-sparkle">✦</span>
-        <span>AI</span>
-      </button>
 
       <!-- Browser Menu Button (Right Side) -->
       <div class="menu-anchor">
