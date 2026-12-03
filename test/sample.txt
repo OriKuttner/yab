@@ -1,2 +1,2 @@
-זהו קובץ טקסט לדוגמה לבדיקת הורדות ותצוגה ב־YAB.
+This is a test file for testing downloads in YAB.
 YAB Browser Test File - sample.txt
