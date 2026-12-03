@@ -41,7 +41,7 @@ body, html {
   direction: ltr;
 }
 
-/* When NO tabs are open: Start Screen is full opaque white */
+/* When NO webpage is loaded: Start Screen is full opaque white */
 .browser-shell.no-tabs {
   background: #ffffff !important;
 }

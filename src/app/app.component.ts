@@ -1504,7 +1504,11 @@ export class AppComponent {
       }
       await this.closeDrawerAndHide();
     } else {
-      this.isDrawerOpen.set(forceOpenDrawer || this.tabs().length > 1);
+      this.isDrawerOpen.set(!!forceOpenDrawer);
+      try {
+        const { invoke } = await import("@tauri-apps/api/core");
+        await invoke("show_overlay", { mode: "full" });
+      } catch (err) {}
       await this.focusUrlInput();
     }
     return finalId;
@@ -1676,12 +1680,18 @@ export class AppComponent {
           } else {
             await invoke("switch_tab", { tabId });
           }
+          if (!this.isDrawerOpen()) {
+            await invoke("show_overlay", { mode: "bar" });
+          }
         } catch (err) {
           console.error("Failed to switch tab in Tauri:", err);
         }
-        await this.closeDrawerAndHide();
       } else {
         this.isDrawerOpen.set(false);
+        try {
+          const { invoke } = await import("@tauri-apps/api/core");
+          await invoke("show_overlay", { mode: "full" });
+        } catch (e) {}
         await this.focusUrlInput();
       }
       this.scheduleSessionSave();
@@ -1718,6 +1728,11 @@ export class AppComponent {
             this.tabs.set(restoredTabs);
             const targetId = activeTab.tab_id || restoredTabs[restoredTabs.length - 1].id;
             await this.selectTab(targetId);
+            try {
+              const { invoke } = await import("@tauri-apps/api/core");
+              await invoke("show_overlay", { mode: "bar" });
+            } catch (e) {}
+            return;
           }
         }
       }

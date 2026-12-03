@@ -26,7 +26,7 @@ impl Default for BrowserSettings {
             omnibox_autocomplete: true,
             search_engine: "duckduckgo".to_string(),
             custom_search_url: String::new(),
-            restore_session: false,
+            restore_session: true,
             auto_hide_delay_ms: 5000,
             default_zoom: 1.0,
             password_manager_enabled: true,
