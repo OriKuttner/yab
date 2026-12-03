@@ -2981,9 +2981,18 @@ pub fn clear_browsing_data(app: AppHandle) -> Result<(), String> {
 }
 
 #[tauri::command]
+pub fn show_overlay_permission(app: AppHandle) -> Result<(), String> {
+    show_overlay_url_bar_with_height(&app, 240.0, true);
+    Ok(())
+}
+
+#[tauri::command]
 pub fn show_overlay(app: AppHandle, mode: String) -> Result<(), String> {
     match mode.as_str() {
         "drawer" | "full" => show_overlay_full(&app),
+        "permission" => {
+            show_overlay_url_bar_with_height(&app, 240.0, true);
+        }
         "url_bar_focus" => show_overlay_url_bar_only(&app, true),
         _ => show_overlay_url_bar_only(&app, false),
     }

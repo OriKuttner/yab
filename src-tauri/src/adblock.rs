@@ -30,7 +30,7 @@ impl AdBlockManager {
             settings.set_hardware_acceleration_policy(webkit2gtk::HardwareAccelerationPolicy::Always);
             settings.set_enable_smooth_scrolling(true);
             settings.set_enable_webgl(true);
-            settings.set_media_playback_requires_user_gesture(true);
+            settings.set_media_playback_requires_user_gesture(false);
             settings.set_media_playback_allows_inline(true);
         }
 
@@ -135,67 +135,6 @@ impl AdBlockManager {
                         }
                         return el;
                     };
-
-                    // Prevent unprompted Autoplay & Preload
-                    if (window.HTMLMediaElement) {
-                        var origPlay = HTMLMediaElement.prototype.play;
-                        HTMLMediaElement.prototype.play = function() {
-                            var isUserClick = window.event && (window.event.type === 'click' || window.event.type === 'pointerdown');
-                            if (!isUserClick) {
-                                return Promise.resolve();
-                            }
-                            return origPlay.apply(this, arguments);
-                        };
-
-                        try {
-                            Object.defineProperty(HTMLMediaElement.prototype, 'preload', {
-                                get: function() { return 'none'; },
-                                set: function(_) { /* ignore site trying to force auto-buffering */ },
-                                configurable: true
-                            });
-                        } catch(e) {}
-                    }
-
-                    // Enforce preload="none" and strip autoplay on all media in DOM
-                    function enforceMedia(root) {
-                        try {
-                            var list = (root || document).querySelectorAll('video, audio');
-                            for (var i = 0; i < list.length; i++) {
-                                list[i].setAttribute('preload', 'none');
-                                list[i].removeAttribute('autoplay');
-                                list[i].autoplay = false;
-                            }
-                        } catch(e) {}
-                    }
-
-                    if (document.addEventListener) {
-                        document.addEventListener('DOMContentLoaded', function() {
-                            enforceMedia(document);
-                        });
-                    }
-
-                    if (window.MutationObserver) {
-                        var obs = new MutationObserver(function(mutations) {
-                            for (var i = 0; i < mutations.length; i++) {
-                                var added = mutations[i].addedNodes;
-                                for (var j = 0; j < added.length; j++) {
-                                    var n = added[j];
-                                    if (n.nodeType === 1) {
-                                        if (n.tagName === 'VIDEO' || n.tagName === 'AUDIO') {
-                                            n.setAttribute('preload', 'none');
-                                            n.removeAttribute('autoplay');
-                                            n.autoplay = false;
-                                        } else if (n.querySelectorAll) {
-                                            enforceMedia(n);
-                                        }
-                                    }
-                                }
-                            }
-                        });
-                        try {
-                            obs.observe(document.documentElement || document, { childList: true, subtree: true });
-                        } catch(e) {}
-                    }
                 })();
             "#;
 

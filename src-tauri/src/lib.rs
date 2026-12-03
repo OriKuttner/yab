@@ -219,6 +219,7 @@ pub fn run() {
             tabs::check_tls_certificate,
             tabs::allow_insecure_host,
             tabs::show_overlay,
+            tabs::show_overlay_permission,
             tabs::set_overlay_height,
             tabs::hide_overlay,
             tabs::autofill_credential,

@@ -270,8 +270,7 @@ export class AppComponent {
           this.cdr.detectChanges();
           try {
             const { invoke } = await import("@tauri-apps/api/core");
-            await invoke("show_overlay", { mode: "url_bar_focus" });
-            await invoke("set_overlay_height", { height: 220 });
+            await invoke("show_overlay_permission");
           } catch (_e) {}
         }
       );

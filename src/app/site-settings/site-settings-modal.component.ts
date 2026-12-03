@@ -122,8 +122,22 @@ export class SiteSettingsModalComponent implements OnInit {
   }
 
   get sitePermissions(): SitePermissionEntry[] {
-    if (!this.domain) return this.permissions;
-    return this.permissions.filter(p => p.origin.includes(this.domain));
+    if (!this.domain && !this.origin) return this.permissions;
+    const d = (this.domain || "").toLowerCase();
+    const o = (this.origin || "").toLowerCase();
+    return this.permissions.filter(p => {
+      const orig = (p.origin || "").toLowerCase();
+      return (d && orig.includes(d)) || (o && orig.includes(o));
+    });
+  }
+
+  async loadPermissions() {
+    try {
+      const res = await invoke<SitePermissionEntry[]>("get_site_permissions");
+      this.permissions = res || [];
+    } catch (e) {
+      console.warn("Failed to load site permissions:", e);
+    }
   }
 
   async loadAllSiteData() {
@@ -157,6 +171,10 @@ export class SiteSettingsModalComponent implements OnInit {
           console.warn("Failed to load storage data:", e);
         }
       }
+
+      // 3. Load Permissions
+      await this.loadPermissions();
+
       const effectiveUrl = this.siteUrl || this.currentUrl;
       if (effectiveUrl && effectiveUrl.startsWith("https")) {
         await this.loadCertDetails(effectiveUrl);
@@ -306,8 +324,17 @@ export class SiteSettingsModalComponent implements OnInit {
     this.showStatus("All site storage & cookies wiped clean");
   }
 
-  onResetPermission(id: number) {
-    this.resetPermission.emit(id);
+  async onResetPermission(id: number) {
+    try {
+      await invoke("delete_site_permission", { id });
+      this.permissions = this.permissions.filter(p => p.id !== id);
+      this.resetPermission.emit(id);
+      this.showStatus("Permission reset");
+      this.cdr.detectChanges();
+    } catch (e) {
+      console.error("Error resetting permission:", e);
+      this.showStatus("Failed to reset permission");
+    }
   }
 
   showStatus(msg: string) {
