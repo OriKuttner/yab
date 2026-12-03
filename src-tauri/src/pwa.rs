@@ -154,7 +154,7 @@ pub const PWA_INJECTION_SCRIPT: &str = r#"
         } catch(e) {}
     }
 
-    logPwa('PWA injection script executing for: ' + window.location.href);
+    // logPwa('PWA injection script executing for: ' + window.location.href);
 
     // Emulate Chrome environment so libraries like Angular CDK Platform don't misidentify as Safari/iOS
     if (!window.chrome) {
@@ -288,7 +288,7 @@ pub const PWA_INJECTION_SCRIPT: &str = r#"
     function dispatchPrompt() {
         const manifestLink = document.querySelector('link[rel="manifest"]');
         if (!manifestLink) {
-            logPwa('dispatchPrompt: No <link rel="manifest"> found in DOM for ' + window.location.href);
+            // logPwa('dispatchPrompt: No <link rel="manifest"> found in DOM for ' + window.location.href);
             return;
         }
 

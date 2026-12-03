@@ -1,4 +1,4 @@
-<div class="browser-shell" [class.no-tabs]="!hasActiveWebpage()" [class.drawer-open]="isDrawerOpen()">
+<div class="browser-shell" [class.no-tabs]="!hasActiveWebpage() && !isDrawerOpen()" [class.drawer-open]="isDrawerOpen()">
   <!-- Top Trigger Zone for Hover (when tabs are open) -->
   <div
     class="hover-trigger"
@@ -478,7 +478,7 @@
   <div class="drawer-backdrop" *ngIf="isDrawerOpen()" (click)="closeDrawerAndHide()"></div>
 
   <!-- Vertical Tab Drawer -->
-  <aside class="tab-drawer" [class.open]="isDrawerOpen()">
+  <aside class="tab-drawer" [class.open]="isDrawerOpen()" (mouseenter)="onDrawerMouseEnter()" (mouseleave)="onDrawerMouseLeave()">
     <div class="drawer-header">
       <div class="drawer-title">
         <span>Tabs</span>
@@ -506,9 +506,15 @@
 
     <div class="tab-list">
       <div
-        *ngFor="let tab of tabs()"
+        *ngFor="let tab of tabs(); let i = index"
         class="tab-item"
         [class.active]="tab.id === activeTabId()"
+        [class.dragging]="draggedTabIndex() === i"
+        draggable="true"
+        (dragstart)="onTabDragStart(i, $event)"
+        (dragover)="onTabDragOver(i, $event)"
+        (dragend)="onTabDragEnd()"
+        (drop)="onTabDrop(i, $event)"
         (click)="selectTab(tab.id)"
       >
         <div class="tab-status-indicator" *ngIf="tab.isLoading">
@@ -624,8 +630,8 @@
       </div>
     </div>
 
-    <!-- Start Screen (shown when no webpage is loaded / new tab and drawer is closed or no active url) -->
-    <div class="start-screen" *ngIf="!tlsError() && (!activeTab() || !activeTab()?.url) && !isDrawerOpen()">
+    <!-- Start Screen (shown only when no active webpage is loaded and drawer is closed) -->
+    <div class="start-screen" *ngIf="!tlsError() && !hasActiveWebpage() && !isDrawerOpen()">
       <div class="start-content">
         <div class="brand-logo">
           <img src="assets/icon.png" alt="Vector Browser" class="logo-image" />

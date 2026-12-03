@@ -326,6 +326,13 @@ body, html {
   font-size: 13px;
   cursor: pointer;
   transition: background-color 0.12s ease;
+  user-select: none;
+}
+
+.tab-item.dragging {
+  opacity: 0.35;
+  background-color: #cbd5e1;
+  outline: 1px dashed #0284c7;
 }
 
 .tab-item:hover {

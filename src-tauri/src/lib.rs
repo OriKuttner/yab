@@ -1,5 +1,6 @@
 use tauri::{Emitter, Manager};
 
+pub mod adblock;
 pub mod bookmarks;
 pub mod credentials;
 pub mod db;

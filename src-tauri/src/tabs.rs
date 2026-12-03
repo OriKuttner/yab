@@ -528,6 +528,13 @@ pub fn zoom_active_tab(app: &AppHandle, tab_id: Option<&str>, action: &str) {
                 };
                 inner.set_zoom_level(next);
                 let zoom_percent = (next * 100.0).round() as i32;
+
+                // Persist zoom level in settings across browser restarts
+                if let Ok(mut settings) = crate::settings::get_settings() {
+                    settings.default_zoom = next;
+                    let _ = crate::settings::save_settings(settings);
+                }
+
                 if let Some(overlay) = app_clone.get_webview_window("overlay") {
                     let _ = overlay.emit(
                         "tab-zoom-changed",
@@ -1838,6 +1845,18 @@ pub fn open_tab(
                     let ua = get_user_agent();
                     settings.set_user_agent(Some(&ua));
                 }
+                // Apply persisted default zoom level across restarts
+                if let Ok(saved_settings) = crate::settings::get_settings() {
+                    if (saved_settings.default_zoom - 1.0).abs() > f64::EPSILON && saved_settings.default_zoom > 0.1 {
+                        wv.set_zoom_level(saved_settings.default_zoom);
+                    }
+                }
+            }
+
+            #[cfg(target_os = "linux")]
+            {
+                let adblock = crate::adblock::AdBlockManager::new();
+                adblock.apply_to_webview(&wv);
             }
 
             // Enforce LTR text direction so the vertical scrollbar stays strictly on the right side
@@ -2440,13 +2459,13 @@ pub fn open_tab(
                 true
             });
 
-            // Subtle line on the left side (5px visual cue for tab drawer)
+            // Visible cue on the left side (8px visual cue for tab drawer)
             let style_context = wv.style_context();
             let css_provider = gtk::CssProvider::new();
-            let _ = css_provider.load_from_data(b"webview { border-left: 5px solid rgba(80, 120, 200, 0.55); }");
+            let _ = css_provider.load_from_data(b"webview { border-left: 8px solid rgba(80, 120, 200, 0.55); }");
             style_context.add_provider(&css_provider, gtk::STYLE_PROVIDER_PRIORITY_APPLICATION);
 
-            // Listen for mouse hover in left edge (tab drawer: 5px dwell > 200ms or click),
+            // Listen for mouse hover in left edge (tab drawer: 12px dwell > 200ms or click),
             // top-left corner (drawer + URL bar) or top edge (URL bar only)
             wv.add_events(
                 gdk::EventMask::POINTER_MOTION_MASK
@@ -2461,7 +2480,7 @@ pub fn open_tab(
             let timer_for_motion = left_edge_timer_id.clone();
             wv.connect_motion_notify_event(move |_wv, event| {
                 let (x, y) = event.position();
-                if x <= 5.0 {
+                if x <= 12.0 {
                     if timer_for_motion.borrow().is_none() {
                         let app_for_timer = app_for_motion.clone();
                         let timer_holder = timer_for_motion.clone();
@@ -2481,7 +2500,7 @@ pub fn open_tab(
                         source_id.remove();
                     }
 
-                    if x <= 12.0 && y <= 12.0 {
+                    if x <= 16.0 && y <= 16.0 {
                         show_overlay_drawer_from_hover(&app_for_motion, Some(event.time()));
                     } else if y <= 4.0 {
                         show_overlay_url_bar_from_hover(&app_for_motion);
@@ -2502,7 +2521,7 @@ pub fn open_tab(
             let timer_for_click = left_edge_timer_id.clone();
             wv.connect_button_press_event(move |_wv, event| {
                 let (x, _y) = event.position();
-                if x <= 5.0 {
+                if x <= 12.0 {
                     if let Some(source_id) = timer_for_click.borrow_mut().take() {
                         source_id.remove();
                     }

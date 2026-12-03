@@ -113,6 +113,7 @@ export class AppComponent {
   // Tabs state
   tabs = signal<Tab[]>([]);
   activeTabId = signal<string | null>(null);
+  draggedTabIndex = signal<number | null>(null);
   closedTabsStack = signal<ClosedTabEntry[]>([]);
   downloads = signal<DownloadItem[]>([]);
 
@@ -192,6 +193,10 @@ export class AppComponent {
   autofillPrompt = signal<AutofillPrompt | null>(null);
   isSavingCredential = signal<boolean>(false);
 
+  // Drawer Auto-close state
+  private drawerAutoCloseTimer: any = null;
+  private readonly DRAWER_AUTO_CLOSE_MS = 5000;
+
   // TLS Interstitial state
   tlsError = signal<TlsCheckResult | null>(null);
   showAdvancedTls = signal<boolean>(false);
@@ -247,7 +252,9 @@ export class AppComponent {
       listen("focus-address-bar", () => this.focusUrlInput());
       listen("overlay-unfocused", () => this.handleOverlayUnfocused());
       listen("open-tab-drawer", () => {
-        this.toggleDrawer();
+        if (!this.isDrawerOpen()) {
+          this.toggleDrawer();
+        }
       });
       listen("new-tab-with-drawer", () => this.createTabWithDrawer());
       listen("open-find-bar", () => this.openFindBar());
@@ -1217,6 +1224,7 @@ export class AppComponent {
   }
 
   async closeDrawerAndHide() {
+    this.clearDrawerAutoCloseTimer();
     this.clearAutoHideTimer();
     this.clearSuggestions();
     this.isMenuOpen.set(false);
@@ -1316,6 +1324,11 @@ export class AppComponent {
     this.isDrawerOpen.set(next);
     this.isMenuOpen.set(false);
     this.clearSuggestions();
+    if (next) {
+      this.startDrawerAutoCloseTimer();
+    } else {
+      this.clearDrawerAutoCloseTimer();
+    }
     try {
       const { invoke } = await import("@tauri-apps/api/core");
       if (next) {
@@ -1331,6 +1344,32 @@ export class AppComponent {
         await this.syncOverlayDropdownHeight();
       }
     } catch (e) {}
+  }
+
+  onDrawerMouseEnter() {
+    this.clearDrawerAutoCloseTimer();
+  }
+
+  onDrawerMouseLeave() {
+    if (this.isDrawerOpen()) {
+      this.startDrawerAutoCloseTimer();
+    }
+  }
+
+  private startDrawerAutoCloseTimer() {
+    this.clearDrawerAutoCloseTimer();
+    this.drawerAutoCloseTimer = setTimeout(() => {
+      if (this.isDrawerOpen()) {
+        this.closeDrawerAndHide();
+      }
+    }, this.DRAWER_AUTO_CLOSE_MS);
+  }
+
+  private clearDrawerAutoCloseTimer() {
+    if (this.drawerAutoCloseTimer) {
+      clearTimeout(this.drawerAutoCloseTimer);
+      this.drawerAutoCloseTimer = null;
+    }
   }
 
   toggleAiMode() {
@@ -1696,6 +1735,42 @@ export class AppComponent {
       }
       this.scheduleSessionSave();
     }
+  }
+
+  // --- Tab Drag & Drop Reordering ---
+  onTabDragStart(index: number, event: DragEvent) {
+    this.draggedTabIndex.set(index);
+    if (event.dataTransfer) {
+      event.dataTransfer.effectAllowed = "move";
+      event.dataTransfer.setData("text/plain", String(index));
+    }
+  }
+
+  onTabDragOver(index: number, event: DragEvent) {
+    event.preventDefault();
+    if (event.dataTransfer) {
+      event.dataTransfer.dropEffect = "move";
+    }
+  }
+
+  onTabDragEnd() {
+    this.draggedTabIndex.set(null);
+  }
+
+  onTabDrop(targetIndex: number, event: DragEvent) {
+    event.preventDefault();
+    const sourceIndex = this.draggedTabIndex();
+    if (sourceIndex === null || sourceIndex === targetIndex) {
+      this.draggedTabIndex.set(null);
+      return;
+    }
+
+    const currentTabs = [...this.tabs()];
+    const [movedTab] = currentTabs.splice(sourceIndex, 1);
+    currentTabs.splice(targetIndex, 0, movedTab);
+    this.tabs.set(currentTabs);
+    this.draggedTabIndex.set(null);
+    this.scheduleSessionSave();
   }
 
   // --- Settings & Session Restore ---
