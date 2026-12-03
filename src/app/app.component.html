@@ -1,4 +1,4 @@
-<div class="browser-shell" [class.no-tabs]="!hasActiveWebpage()">
+<div class="browser-shell" [class.no-tabs]="!hasActiveWebpage() && !isDrawerOpen()" [class.drawer-open]="isDrawerOpen()">
   <!-- Top Trigger Zone for Hover (when tabs are open) -->
   <div
     class="hover-trigger"
@@ -624,8 +624,8 @@
       </div>
     </div>
 
-    <!-- Start Screen (when no active tab or empty url, and no TLS error) -->
-    <div class="start-screen" *ngIf="!tlsError() && (!activeTab() || !activeTab()?.url)">
+    <!-- Start Screen (shown when no webpage is loaded and drawer is closed) -->
+    <div class="start-screen" *ngIf="!isDrawerOpen() && !tlsError() && (!activeTab() || !activeTab()?.url)">
       <div class="start-content">
         <div class="brand-logo">
           <img src="assets/icon.png" alt="Vector Browser" class="logo-image" />

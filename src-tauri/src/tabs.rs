@@ -2250,6 +2250,64 @@ pub fn open_tab(
                 }
             });
 
+            // HTML5 Web Notifications support (Gmail, Facebook, etc.)
+            let app_for_notif = app_handle.clone();
+            let id_for_notif = tab_id_for_wv.clone();
+            wv.connect_show_notification(move |wv_inner, notification| {
+                use webkit2gtk::NotificationExt;
+
+                let title = notification.title().map(|s| s.to_string()).unwrap_or_else(|| "Vector Browser".to_string());
+                let body = notification.body().map(|s| s.to_string()).unwrap_or_default();
+
+                // Determine best notification icon: site favicon if available, otherwise app icon
+                let mut icon_path = "yab".to_string();
+                if let Some((pixbuf, _)) = extract_favicon_from_webview(wv_inner) {
+                    let tmp_icon = format!("/tmp/yab_notif_{}.png", id_for_notif);
+                    if pixbuf.savev(&tmp_icon, "png", &[]).is_ok() {
+                        icon_path = tmp_icon;
+                    }
+                } else if !std::path::Path::new("/usr/share/icons/hicolor/128x128/apps/yab.png").exists() {
+                    // In local dev mode fallback to local yab icon if yab is not yet installed system-wide
+                    let local_icon = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("icons/128x128.png");
+                    if local_icon.exists() {
+                        icon_path = local_icon.to_string_lossy().to_string();
+                    }
+                }
+
+                // Send desktop notification to Linux desktop manager (MATE / libnotify / DBus)
+                let _ = std::process::Command::new("notify-send")
+                    .arg("-a")
+                    .arg("Vector Browser")
+                    .arg("-i")
+                    .arg(&icon_path)
+                    .arg(&title)
+                    .arg(&body)
+                    .spawn();
+
+                // Focus window & switch to tab when notification is clicked
+                let app_for_click = app_for_notif.clone();
+                let tab_id_click = id_for_notif.clone();
+                notification.connect_clicked(move |_notif| {
+                    if let Some(main) = app_for_click.get_window("main") {
+                        let _ = main.unminimize();
+                        let _ = main.set_focus();
+                    }
+                    if let Some(overlay) = app_for_click.get_webview_window("overlay") {
+                        let _ = overlay.emit("switch-tab-request", serde_json::json!({ "tabId": tab_id_click }));
+                    }
+                });
+
+                if let Some(overlay) = app_for_notif.get_webview_window("overlay") {
+                    let _ = overlay.emit("desktop-notification", serde_json::json!({
+                        "tabId": id_for_notif,
+                        "title": title,
+                        "body": body
+                    }));
+                }
+
+                true
+            });
+
             // HTML5 Fullscreen video support (YouTube, Vimeo, etc.)
             let app_for_enter_fs = app_handle.clone();
             wv.connect_enter_fullscreen(move |_wv| {
@@ -2382,15 +2440,74 @@ pub fn open_tab(
                 true
             });
 
-            // Listen for mouse hover in top-left corner (drawer + URL bar) or top edge (URL bar only)
-            wv.add_events(gdk::EventMask::POINTER_MOTION_MASK);
+            // Subtle line on the left side (5px visual cue for tab drawer)
+            let style_context = wv.style_context();
+            let css_provider = gtk::CssProvider::new();
+            let _ = css_provider.load_from_data(b"webview { border-left: 5px solid rgba(80, 120, 200, 0.55); }");
+            style_context.add_provider(&css_provider, gtk::STYLE_PROVIDER_PRIORITY_APPLICATION);
+
+            // Listen for mouse hover in left edge (tab drawer: 5px dwell > 200ms or click),
+            // top-left corner (drawer + URL bar) or top edge (URL bar only)
+            wv.add_events(
+                gdk::EventMask::POINTER_MOTION_MASK
+                    | gdk::EventMask::LEAVE_NOTIFY_MASK
+                    | gdk::EventMask::BUTTON_PRESS_MASK,
+            );
+
+            let left_edge_timer_id: std::rc::Rc<std::cell::RefCell<Option<glib::SourceId>>> =
+                std::rc::Rc::new(std::cell::RefCell::new(None));
+
             let app_for_motion = app_handle.clone();
+            let timer_for_motion = left_edge_timer_id.clone();
             wv.connect_motion_notify_event(move |_wv, event| {
                 let (x, y) = event.position();
-                if x <= 12.0 && y <= 12.0 {
-                    show_overlay_drawer_from_hover(&app_for_motion, Some(event.time()));
-                } else if y <= 4.0 {
-                    show_overlay_url_bar_from_hover(&app_for_motion);
+                if x <= 5.0 {
+                    if timer_for_motion.borrow().is_none() {
+                        let app_for_timer = app_for_motion.clone();
+                        let timer_holder = timer_for_motion.clone();
+                        let event_time = event.time();
+                        let source_id = glib::timeout_add_local(
+                            std::time::Duration::from_millis(200),
+                            move || {
+                                *timer_holder.borrow_mut() = None;
+                                show_overlay_drawer_from_hover(&app_for_timer, Some(event_time));
+                                glib::ControlFlow::Break
+                            },
+                        );
+                        *timer_for_motion.borrow_mut() = Some(source_id);
+                    }
+                } else {
+                    if let Some(source_id) = timer_for_motion.borrow_mut().take() {
+                        source_id.remove();
+                    }
+
+                    if x <= 12.0 && y <= 12.0 {
+                        show_overlay_drawer_from_hover(&app_for_motion, Some(event.time()));
+                    } else if y <= 4.0 {
+                        show_overlay_url_bar_from_hover(&app_for_motion);
+                    }
+                }
+                glib::Propagation::Proceed
+            });
+
+            let timer_for_leave = left_edge_timer_id.clone();
+            wv.connect_leave_notify_event(move |_wv, _event| {
+                if let Some(source_id) = timer_for_leave.borrow_mut().take() {
+                    source_id.remove();
+                }
+                glib::Propagation::Proceed
+            });
+
+            let app_for_click = app_handle.clone();
+            let timer_for_click = left_edge_timer_id.clone();
+            wv.connect_button_press_event(move |_wv, event| {
+                let (x, _y) = event.position();
+                if x <= 5.0 {
+                    if let Some(source_id) = timer_for_click.borrow_mut().take() {
+                        source_id.remove();
+                    }
+                    show_overlay_drawer_from_hover(&app_for_click, Some(event.time()));
+                    return glib::Propagation::Stop;
                 }
                 glib::Propagation::Proceed
             });

@@ -246,7 +246,9 @@ export class AppComponent {
       listen("hover-address-bar", () => this.handleNativeTopHover());
       listen("focus-address-bar", () => this.focusUrlInput());
       listen("overlay-unfocused", () => this.handleOverlayUnfocused());
-      listen("open-tab-drawer", () => this.openDrawerFromShortcut());
+      listen("open-tab-drawer", () => {
+        this.toggleDrawer();
+      });
       listen("new-tab-with-drawer", () => this.createTabWithDrawer());
       listen("open-find-bar", () => this.openFindBar());
       listen("open-bookmarks", () => this.openBookmarks());
@@ -404,6 +406,19 @@ export class AppComponent {
           );
         }
       });
+
+      // Clear stuck spinner if navigation finished or state was emitted
+      listen<{ tabId: string; canGoBack: boolean; canGoForward: boolean }>("tab-nav-state", (event) => {
+        const { tabId } = event.payload || {};
+        if (tabId) {
+          // If we receive navigation state and tab has a title, ensure loading isn't stuck indefinitely
+          setTimeout(() => {
+            this.tabs.update((tabs) =>
+              tabs.map((tab) => (tab.id === tabId && tab.isLoading && tab.title && tab.title !== tab.url ? { ...tab, isLoading: false } : tab))
+            );
+          }, 1500);
+        }
+      });
       listen<{ tabId: string; favicon: string }>("tab-favicon-changed", (event) => {
         const { tabId, favicon } = event.payload || {};
         if (tabId && favicon) {
@@ -521,6 +536,9 @@ export class AppComponent {
     this.isMenuOpen.set(false);
     this.isHoveringTop.set(true);
     this.isDrawerOpen.set(true);
+    this.tabs.update((tabs) =>
+      tabs.map((tab) => (tab.isLoading && tab.title && tab.title !== "New Tab" && tab.title !== tab.url ? { ...tab, isLoading: false } : tab))
+    );
     this.cdr.detectChanges();
   }
 

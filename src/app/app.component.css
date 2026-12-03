@@ -46,6 +46,11 @@ body, html {
   background: #ffffff !important;
 }
 
+.browser-shell.drawer-open,
+.browser-shell.drawer-open.no-tabs {
+  background: transparent !important;
+}
+
 .drawer-backdrop {
   position: absolute;
   top: 0;
