@@ -331,7 +331,7 @@ async fn handle_tool_call(
                     let _ = overlay.emit::<String>("open-url-in-new-tab", url_clone.clone());
                 }
 
-                let tab_res = crate::tabs::open_tab(app_clone.clone(), url_clone, None, None)
+                let tab_res = crate::tabs::open_tab(app_clone.clone(), url_clone, None, None, None)
                     .map(|tab_id| {
                         let _ = crate::tabs::switch_tab(app_clone.clone(), tab_id.clone());
                         tab_id

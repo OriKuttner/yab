@@ -1,6 +1,7 @@
 import { ChangeDetectorRef, Component, HostListener, computed, signal } from "@angular/core";
 import { CommonModule } from "@angular/common";
 import { FormsModule } from "@angular/forms";
+import { invoke } from "@tauri-apps/api/core";
 import {
   BrowserSettings,
   DEFAULT_SETTINGS,
@@ -34,6 +35,7 @@ export interface Tab {
   isMuted?: boolean;
   profile?: string;
   isDiscarded?: boolean;
+  zoomPercent?: number;
 }
 
 export interface TlsCheckResult {
@@ -262,6 +264,12 @@ export class AppComponent {
       listen("toggle-bookmark", () => this.toggleBookmarkCurrentTab());
       listen("open-settings", () => this.openSettings());
       listen("open-history", () => this.openHistory());
+      listen("escape-key-pressed", async () => {
+        if (this.isFindBarOpen()) {
+          this.closeFindBar();
+        }
+        await this.closeDrawerAndHide();
+      });
       listen<{ requestId: string; origin: string; permissionType: string }>(
         "permission-request",
         async (event) => {
@@ -299,13 +307,14 @@ export class AppComponent {
         }
       });
       const namedTargetTabs = new Map<string, string>();
-      listen<string | { url: string; target?: string }>("open-url-in-new-tab", async (event) => {
+      listen<string | { url: string; target?: string; background?: boolean }>("open-url-in-new-tab", async (event) => {
         const payload = event.payload;
         const url = typeof payload === "string" ? payload.trim() : payload?.url?.trim() || "";
         const target = typeof payload === "string" ? "_blank" : payload?.target?.trim() || "_blank";
+        const inBackground = typeof payload === "object" && payload ? !!payload.background : false;
         if (!url) return;
 
-        if (target.toLowerCase() !== "_blank") {
+        if (target.toLowerCase() !== "_blank" && !inBackground) {
           const existingTabId = namedTargetTabs.get(target);
           if (existingTabId && this.tabs().some((t) => t.id === existingTabId)) {
             await this.selectTab(existingTabId);
@@ -317,12 +326,12 @@ export class AppComponent {
             }
             return;
           }
-          const newTabId = await this.createTab(url);
+          const newTabId = await this.createTab(url, false, undefined, inBackground);
           namedTargetTabs.set(target, newTabId);
           return;
         }
 
-        await this.createTab(url);
+        await this.createTab(url, false, undefined, inBackground);
       });
       listen<{ id: string; filename: string; path: string }>("download-started", (event) => {
         const { id, filename, path } = event.payload || {};
@@ -393,8 +402,13 @@ export class AppComponent {
       );
       listen<{ tabId: string; zoomPercent: number }>("tab-zoom-changed", (event) => {
         const { tabId, zoomPercent } = event.payload || {};
-        if (tabId === this.activeTabId() && typeof zoomPercent === "number") {
-          this.zoomPercent.set(zoomPercent);
+        if (typeof zoomPercent === "number" && tabId) {
+          this.tabs.update((list) =>
+            list.map((t) => (t.id === tabId ? { ...t, zoomPercent } : t))
+          );
+          if (tabId === this.activeTabId()) {
+            this.zoomPercent.set(zoomPercent);
+          }
         }
       });
       listen<{ tabId: string; matchCount: number }>("find-matches-updated", (event) => {
@@ -579,6 +593,26 @@ export class AppComponent {
       event.preventDefault();
       this.toggleFullscreen();
       return;
+    }
+
+    // Escape -> Exit Fullscreen (if active), Close Drawer or Address Bar
+    if (!ctrl && !shift && !alt && (code === "Escape" || event.key === "Escape")) {
+      let handled = false;
+      try {
+        invoke("exit_fullscreen_window");
+      } catch (e) {}
+      if (this.isFindBarOpen()) {
+        this.closeFindBar();
+        handled = true;
+      }
+      if (this.isDrawerOpen() || this.isInputFocused() || this.isHoveringTop()) {
+        this.closeDrawerAndHide();
+        handled = true;
+      }
+      if (handled) {
+        event.preventDefault();
+        return;
+      }
     }
 
     // Alt+Left -> Back
@@ -1509,12 +1543,14 @@ export class AppComponent {
     await this.createTab("", true);
   }
 
-  async createTab(url: string = "", forceOpenDrawer: boolean = false, profile?: string) {
-    this.autofillPrompt.set(null);
-    this.isFindBarOpen.set(false);
-    this.findMatchCount.set(null);
-    this.isMenuOpen.set(false);
-    this.zoomPercent.set(100);
+  async createTab(url: string = "", forceOpenDrawer: boolean = false, profile?: string, inBackground: boolean = false) {
+    if (!inBackground) {
+      this.autofillPrompt.set(null);
+      this.isFindBarOpen.set(false);
+      this.findMatchCount.set(null);
+      this.isMenuOpen.set(false);
+      this.zoomPercent.set(100);
+    }
     const finalId = "tab-" + Date.now() + "-" + Math.floor(Math.random() * 1000);
     const tabProfile = profile || this.selectedProfile() || "default";
     const newTab: Tab = {
@@ -1529,18 +1565,24 @@ export class AppComponent {
 
     // Register tab before invoking open_tab so fast load/title events always match this tabId
     this.tabs.update((tabs) => [...tabs, newTab]);
-    this.activeTabId.set(finalId);
-    this.urlInputValue.set(url);
+    if (!inBackground) {
+      this.activeTabId.set(finalId);
+      this.urlInputValue.set(url);
+    }
     this.cdr.detectChanges();
 
     if (url) {
       try {
         const { invoke } = await import("@tauri-apps/api/core");
-        await invoke<string>("open_tab", { url, tabId: finalId, profile: tabProfile });
+        await invoke<string>("open_tab", { url, tabId: finalId, profile: tabProfile, background: inBackground });
       } catch (err) {
         console.error("Failed to open tab in Tauri:", err);
       }
-      await this.closeDrawerAndHide();
+      if (!inBackground) {
+        await this.closeDrawerAndHide();
+      } else {
+        this.showToast("Opening in new background tab");
+      }
     } else {
       this.isDrawerOpen.set(!!forceOpenDrawer);
       try {
@@ -1660,6 +1702,7 @@ export class AppComponent {
       if (remaining.length > 0) {
         const lastTab = remaining[remaining.length - 1];
         this.activeTabId.set(lastTab.id);
+        this.zoomPercent.set(lastTab.zoomPercent ?? 100);
         this.urlInputValue.set(lastTab.url);
         if (lastTab.url) {
           try {
@@ -1682,6 +1725,7 @@ export class AppComponent {
         }
       } else {
         this.activeTabId.set(null);
+        this.zoomPercent.set(100);
         this.urlInputValue.set("");
         this.isDrawerOpen.set(false);
         this.isMenuOpen.set(false);
@@ -1702,6 +1746,7 @@ export class AppComponent {
     const tab = this.tabs().find((t) => t.id === tabId);
     if (tab) {
       this.activeTabId.set(tabId);
+      this.zoomPercent.set(tab.zoomPercent ?? 100);
       this.urlInputValue.set(tab.url);
       if (tab.url) {
         try {

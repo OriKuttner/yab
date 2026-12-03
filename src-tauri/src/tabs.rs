@@ -529,11 +529,7 @@ pub fn zoom_active_tab(app: &AppHandle, tab_id: Option<&str>, action: &str) {
                 inner.set_zoom_level(next);
                 let zoom_percent = (next * 100.0).round() as i32;
 
-                // Persist zoom level in settings across browser restarts
-                if let Ok(mut settings) = crate::settings::get_settings() {
-                    settings.default_zoom = next;
-                    let _ = crate::settings::save_settings(settings);
-                }
+                // Zoom level is kept per-tab and does not override global default_zoom
 
                 if let Some(overlay) = app_clone.get_webview_window("overlay") {
                     let _ = overlay.emit(
@@ -609,6 +605,17 @@ pub fn handle_gtk_key_press(app: &AppHandle, event: &gdk::EventKey) -> glib::Pro
     // F11 => Toggle Fullscreen
     if !is_ctrl && !is_shift && !is_alt && keyval == keys::F11 {
         toggle_fullscreen_internal(app);
+        return glib::Propagation::Stop;
+    }
+
+    // Escape => Exit Fullscreen & notify overlay to close drawer or address bar
+    if !is_ctrl && !is_shift && !is_alt && keyval == keys::Escape {
+        if IS_FULLSCREEN.load(Ordering::SeqCst) {
+            toggle_fullscreen_internal(app);
+        }
+        if let Some(overlay) = app.get_webview_window("overlay") {
+            let _ = overlay.emit("escape-key-pressed", ());
+        }
         return glib::Propagation::Stop;
     }
 
@@ -1316,7 +1323,9 @@ pub fn open_tab(
     url: String,
     tab_id: Option<String>,
     profile: Option<String>,
+    background: Option<bool>,
 ) -> Result<String, String> {
+    let is_background = background.unwrap_or(false);
     let tab_id = tab_id.unwrap_or_else(|| {
         let tab_num = TAB_COUNTER.fetch_add(1, Ordering::SeqCst);
         format!("tab-{}", tab_num)
@@ -1588,11 +1597,18 @@ pub fn open_tab(
         })();
     "#;
 
-    // Hide other existing tab webviews so the newly opened tab is exclusively visible
-    for (label, wv) in app.webviews() {
-        if label.starts_with("tab-") && label != tab_id {
-            let _ = wv.hide();
+    // Hide other existing tab webviews so the newly opened tab is exclusively visible (unless opened in background)
+    if !is_background {
+        for (label, wv) in app.webviews() {
+            if label.starts_with("tab-") && label != tab_id {
+                let _ = wv.hide();
+            }
         }
+
+        // Mark this tab active and reset window icon BEFORE creating the WebView so early cached favicon events apply cleanly
+        set_active_tab_id(Some(tab_id.clone()));
+        #[cfg(target_os = "linux")]
+        update_main_window_icon(&app, None);
     }
 
     let inner_size = main_window.inner_size().unwrap_or(tauri::PhysicalSize::new(1280, 800));
@@ -1600,31 +1616,46 @@ pub fn open_tab(
     let log_width = inner_size.width as f64 / scale_factor;
     let log_height = inner_size.height as f64 / scale_factor;
 
-    // Mark this tab active and reset window icon BEFORE creating the WebView so early cached favicon events apply cleanly
-    set_active_tab_id(Some(tab_id.clone()));
-    #[cfg(target_os = "linux")]
-    update_main_window_icon(&app, None);
-
     let new_tab_script = r#"
         (function() {
             if (window.__yabNewTabHooked) return;
             window.__yabNewTabHooked = true;
             document.addEventListener('click', function(e) {
+                var isCtrlOrMiddle = e.ctrlKey || e.metaKey || e.button === 1;
                 var target = e.target;
                 while (target && target !== document) {
                     if (target.tagName === 'A' && target.href) {
                         var t = (target.getAttribute('target') || '').trim();
                         var tl = t.toLowerCase();
-                        if (t && tl !== '_self' && tl !== '_top' && tl !== '_parent') {
+                        var isNewWindow = t && tl !== '_self' && tl !== '_top' && tl !== '_parent';
+                        if (isCtrlOrMiddle || isNewWindow) {
                             e.preventDefault();
                             e.stopPropagation();
-                            window.location.href = 'yab-new-tab://open?url=' + encodeURIComponent(target.href) + '&target=' + encodeURIComponent(t);
+                            var bg = isCtrlOrMiddle ? '&background=1' : '';
+                            window.location.href = 'yab-new-tab://open?url=' + encodeURIComponent(target.href) + '&target=' + encodeURIComponent(t) + bg;
                             return;
                         }
                     }
                     target = target.parentElement;
                 }
             }, true);
+
+            document.addEventListener('auxclick', function(e) {
+                if (e.button === 1) {
+                    var target = e.target;
+                    while (target && target !== document) {
+                        if (target.tagName === 'A' && target.href) {
+                            e.preventDefault();
+                            e.stopPropagation();
+                            var t = (target.getAttribute('target') || '').trim();
+                            window.location.href = 'yab-new-tab://open?url=' + encodeURIComponent(target.href) + '&target=' + encodeURIComponent(t) + '&background=1';
+                            return;
+                        }
+                        target = target.parentElement;
+                    }
+                }
+            }, true);
+
             var origOpen = window.open;
             window.open = function(url, targetName, features) {
                 if (url) {
@@ -1656,6 +1687,8 @@ pub fn open_tab(
     struct OpenUrlInNewTabPayload {
         url: String,
         target: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        background: Option<bool>,
     }
 
     let profile_name = profile
@@ -1686,6 +1719,7 @@ pub fn open_tab(
                         let mut target_url = String::new();
                         let mut target_name = "_blank".to_string();
                         let mut is_popup = false;
+                        let mut is_background = false;
                         let mut features_str = String::new();
                         for (k, v) in url.query_pairs() {
                             if k == "url" {
@@ -1697,6 +1731,8 @@ pub fn open_tab(
                                 }
                             } else if k == "popup" && v == "1" {
                                 is_popup = true;
+                            } else if k == "background" && v == "1" {
+                                is_background = true;
                             } else if k == "features" {
                                 features_str = v.into_owned();
                             }
@@ -1747,6 +1783,7 @@ pub fn open_tab(
                                     OpenUrlInNewTabPayload {
                                         url: target_url,
                                         target: target_name,
+                                        background: if is_background { Some(true) } else { None },
                                     },
                                 );
                             }
@@ -2737,7 +2774,14 @@ pub fn open_tab(
                                 let url_str = uri.to_string();
                                 if !url_str.is_empty() {
                                     if let Some(overlay) = app_for_policy.get_webview_window("overlay") {
-                                        let _ = overlay.emit("open-url-in-new-tab", url_str);
+                                        let is_ctrl_or_middle = (nav_action.modifiers() & gdk::ModifierType::CONTROL_MASK.bits()) != 0 || nav_action.mouse_button() == 2;
+                                        let _ = overlay.emit(
+                                            "open-url-in-new-tab",
+                                            serde_json::json!({
+                                                "url": url_str,
+                                                "background": is_ctrl_or_middle,
+                                            }),
+                                        );
                                     }
                                     decision.ignore();
                                     return true;
@@ -2749,6 +2793,12 @@ pub fn open_tab(
                 false
             });
         });
+    }
+
+    if is_background {
+        if let Some(new_wv) = app.get_webview(&tab_id) {
+            let _ = new_wv.hide();
+        }
     }
 
     // Overlay hiding is finalized by Angular's closeDrawerAndHide() after painting one transparent frame
@@ -2831,7 +2881,7 @@ pub fn navigate_tab(app: AppHandle, tab_id: String, url: String) -> Result<(), S
             .map_err(|e| e.to_string())?;
     } else {
         // New empty tab has no webview yet: create a dedicated child webview for this tab_id
-        open_tab(app.clone(), url, Some(tab_id), None)?;
+        open_tab(app.clone(), url, Some(tab_id), None, None)?;
     }
     Ok(())
 }
@@ -2929,6 +2979,14 @@ pub fn print_tab(app: AppHandle, tab_id: Option<String>) -> Result<(), String> {
 #[tauri::command]
 pub fn toggle_fullscreen_window(app: AppHandle) -> Result<(), String> {
     toggle_fullscreen_internal(&app);
+    Ok(())
+}
+
+#[tauri::command]
+pub fn exit_fullscreen_window(app: AppHandle) -> Result<(), String> {
+    if IS_FULLSCREEN.load(Ordering::SeqCst) {
+        toggle_fullscreen_internal(&app);
+    }
     Ok(())
 }
 

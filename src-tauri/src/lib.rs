@@ -213,6 +213,7 @@ pub fn run() {
             tabs::clear_find_in_page,
             tabs::print_tab,
             tabs::toggle_fullscreen_window,
+            tabs::exit_fullscreen_window,
             tabs::reload_tab,
             tabs::zoom_tab,
             tabs::clear_browsing_data,
