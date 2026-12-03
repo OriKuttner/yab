@@ -216,6 +216,7 @@ pub fn run() {
             tabs::exit_fullscreen_window,
             tabs::reload_tab,
             tabs::zoom_tab,
+            tabs::set_tab_zoom,
             tabs::clear_browsing_data,
             tabs::check_tls_certificate,
             tabs::allow_insecure_host,

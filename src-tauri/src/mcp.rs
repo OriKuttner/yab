@@ -24,12 +24,19 @@ type SseSender = mpsc::Sender<Result<Event, Infallible>>;
 pub struct McpState {
     pub app_handle: Option<tauri::AppHandle>,
     pub sessions: Arc<RwLock<HashMap<String, SseSender>>>,
+    pub pending_contents: Arc<RwLock<HashMap<String, tokio::sync::oneshot::Sender<String>>>>,
 }
 
 #[derive(Deserialize)]
 pub struct MessageQuery {
     #[serde(rename = "sessionId")]
     pub session_id: Option<String>,
+}
+
+#[derive(Deserialize)]
+pub struct InternalContentQuery {
+    #[serde(rename = "reqId")]
+    pub req_id: Option<String>,
 }
 
 pub fn create_app(state: McpState) -> Router {
@@ -41,6 +48,7 @@ pub fn create_app(state: McpState) -> Router {
     Router::new()
         .route("/sse", get(handle_sse))
         .route("/message", post(handle_message))
+        .route("/internal/content", post(handle_internal_content))
         .layer(cors)
         .with_state(state)
 }
@@ -62,6 +70,7 @@ pub fn start_mcp_server(app_handle: tauri::AppHandle) {
             let state = McpState {
                 app_handle: Some(app_handle),
                 sessions: Arc::new(RwLock::new(HashMap::new())),
+                pending_contents: Arc::new(RwLock::new(HashMap::new())),
             };
 
             let app = create_app(state);
@@ -110,6 +119,20 @@ async fn handle_sse(
 
     let stream = ReceiverStream::new(rx);
     Sse::new(stream).keep_alive(KeepAlive::default())
+}
+
+async fn handle_internal_content(
+    State(state): State<McpState>,
+    Query(query): Query<InternalContentQuery>,
+    body: String,
+) -> impl IntoResponse {
+    if let Some(req_id) = query.req_id {
+        let mut map = state.pending_contents.write().await;
+        if let Some(sender) = map.remove(&req_id) {
+            let _ = sender.send(body);
+        }
+    }
+    StatusCode::OK
 }
 
 async fn handle_message(
@@ -237,17 +260,6 @@ pub async fn process_rpc_message(state: &McpState, msg: Value) -> Option<Value> 
                                     "value": { "type": "string", "description": "Text value for typing or scroll direction" }
                                 },
                                 "required": ["tab_id", "action"]
-                            }
-                        },
-                        {
-                            "name": "browser_take_screenshot",
-                            "description": "Capture a screenshot of the specified tab",
-                            "inputSchema": {
-                                "type": "object",
-                                "properties": {
-                                    "tab_id": { "type": "string", "description": "Tab identifier" }
-                                },
-                                "required": ["tab_id"]
                             }
                         }
                     ]
@@ -386,63 +398,104 @@ async fn handle_tool_call(
             let webview = crate::tabs::get_active_tab_webview(app, Some(tab_id))
                 .ok_or_else(|| format!("Webview for tab '{}' not found", tab_id))?;
 
-            // Inject indexing script to label interactive elements and structure
-            let js_extract = if mode == "text" {
-                "document.body ? document.body.innerText : ''"
-            } else {
+            let js_extract = format!(
                 r#"
-                (function() {
-                    let idCounter = 1;
-                    function buildTree(node) {
-                        if (!node) return '';
-                        if (node.nodeType === Node.TEXT_NODE) {
-                            let text = node.textContent.trim();
-                            return text ? text + ' ' : '';
-                        }
-                        if (node.nodeType !== Node.ELEMENT_NODE) return '';
+                (function() {{
+                    try {{
+                        let content = '';
+                        if ("{mode}" === "text") {{
+                            content = document.body ? document.body.innerText : '';
+                        }} else {{
+                            let idCounter = 1;
+                            function buildTree(node) {{
+                                if (!node) return '';
+                                if (node.nodeType === Node.TEXT_NODE) {{
+                                    let text = node.textContent.trim();
+                                    return text ? text + ' ' : '';
+                                }}
+                                if (node.nodeType !== Node.ELEMENT_NODE) return '';
 
-                        const tag = node.tagName.toLowerCase();
-                        if (['script', 'style', 'noscript', 'svg'].includes(tag)) return '';
+                                const tag = node.tagName.toLowerCase();
+                                if (['script', 'style', 'noscript', 'svg'].includes(tag)) return '';
 
-                        const isInteractive = ['a', 'button', 'input', 'select', 'textarea'].includes(tag) ||
-                                              node.getAttribute('role') === 'button' ||
-                                              node.onclick !== null;
+                                const isInteractive = ['a', 'button', 'input', 'select', 'textarea'].includes(tag) ||
+                                                      node.getAttribute('role') === 'button' ||
+                                                      node.onclick !== null;
 
-                        let refAttr = '';
-                        if (isInteractive) {
-                            let refId = 'e' + (idCounter++);
-                            node.setAttribute('data-mcp-ref', refId);
-                            refAttr = ` ref="${refId}"`;
-                        }
+                                let refAttr = '';
+                                if (isInteractive) {{
+                                    let refId = 'e' + (idCounter++);
+                                    node.setAttribute('data-mcp-ref', refId);
+                                    refAttr = ` ref="${{refId}}"`;
+                                }}
 
-                        let textVal = '';
-                        for (let child of node.childNodes) {
-                            textVal += buildTree(child);
-                        }
-                        textVal = textVal.trim();
+                                let textVal = '';
+                                for (let child of node.childNodes) {{
+                                    textVal += buildTree(child);
+                                }}
+                                textVal = textVal.trim();
 
-                        if (isInteractive || ['h1', 'h2', 'h3', 'p', 'form', 'main', 'header', 'nav'].includes(tag)) {
-                            let info = '';
-                            if (tag === 'a' && node.getAttribute('href')) {
-                                info += ` href="${node.getAttribute('href')}"`;
-                            }
-                            if (tag === 'input') {
-                                info += ` type="${node.getAttribute('type') || 'text'}"`;
-                                if (node.value) info += ` value="${node.value}"`;
-                                if (node.placeholder) info += ` placeholder="${node.placeholder}"`;
-                            }
-                            return `<${tag}${refAttr}${info}>${textVal}</${tag}>\n`;
-                        }
-                        return textVal ? textVal + ' ' : '';
-                    }
-                    return buildTree(document.body);
-                })()
-                "#
-            };
+                                if (isInteractive || ['h1', 'h2', 'h3', 'p', 'form', 'main', 'header', 'nav', 'li', 'ul', 'section'].includes(tag)) {{
+                                    let info = '';
+                                    if (tag === 'a' && node.getAttribute('href')) {{
+                                        info += ` href="${{node.getAttribute('href')}}"`;
+                                    }}
+                                    if (tag === 'input') {{
+                                        info += ` type="${{node.getAttribute('type') || 'text'}}"`;
+                                        if (node.value) info += ` value="${{node.value}}"`;
+                                        if (node.placeholder) info += ` placeholder="${{node.placeholder}}"`;
+                                    }}
+                                    return `<${{tag}}${{refAttr}}${{info}}>${{textVal}}</${{tag}}>\n`;
+                                }}
+                                return textVal ? textVal + ' ' : '';
+                            }}
+                            content = buildTree(document.body);
+                        }}
+                        return content;
+                    }} catch(err) {{
+                        return 'Error: ' + err;
+                    }}
+                }})();
+                "#,
+                mode = mode
+            );
 
             let page_url = webview.url().map(|u| u.to_string()).unwrap_or_else(|_| "unknown".to_string());
-            let _ = webview.eval(js_extract);
-            Ok(format!("Active tab URL: {}. Mode: {}", page_url, mode))
+            let (tx, rx) = tokio::sync::oneshot::channel::<String>();
+            let tx_cell = std::sync::Arc::new(std::sync::Mutex::new(Some(tx)));
+            let script_str = js_extract;
+
+            #[cfg(target_os = "linux")]
+            {
+                use webkit2gtk::WebViewExt;
+                let tx_inner = tx_cell.clone();
+                let _ = webview.with_webview(move |platform_webview| {
+                    let inner = platform_webview.inner();
+                    inner.run_javascript(&script_str, None::<&webkit2gtk::gio::Cancellable>, move |res| {
+                        let mut guard = tx_inner.lock().unwrap();
+                        if let Some(sender) = guard.take() {
+                            match res {
+                                Ok(js_res) => {
+                                    if let Some(val) = js_res.js_value() {
+                                        let _ = sender.send(val.to_string());
+                                    } else {
+                                        let _ = sender.send("".to_string());
+                                    }
+                                }
+                                Err(e) => {
+                                    let _ = sender.send(format!("Error extracting content: {}", e));
+                                }
+                            }
+                        }
+                    });
+                });
+            }
+
+            match tokio::time::timeout(std::time::Duration::from_secs(5), rx).await {
+                Ok(Ok(content)) => Ok(format!("Active tab URL: {}\n\n{}", page_url, content)),
+                Ok(Err(_)) => Ok(format!("Active tab URL: {}. (Channel dropped)", page_url)),
+                Err(_) => Ok(format!("Active tab URL: {}. (Timeout waiting for page content extraction)", page_url)),
+            }
         }
         "browser_interact" => {
             let args = arguments.ok_or("Missing arguments object")?;
@@ -454,14 +507,81 @@ async fn handle_tool_call(
             let webview = crate::tabs::get_active_tab_webview(app, Some(tab_id))
                 .ok_or_else(|| format!("Webview for tab '{}' not found", tab_id))?;
 
+            let val_lower = value.trim().to_lowercase();
+            let scroll_delta: i32 = match val_lower.as_str() {
+                "up" => -500,
+                "down" => 500,
+                "pageup" | "page_up" => -800,
+                "pagedown" | "page_down" => 800,
+                s => s.parse::<i32>().unwrap_or(500),
+            };
+            let is_scroll_top = val_lower == "top";
+            let is_scroll_bottom = val_lower == "bottom";
+
             let js_action = match action {
                 "click" => format!(
                     r#"
                     (function() {{
-                        const el = document.querySelector('[data-mcp-ref="{}"]');
+                        const target = "{0}".trim();
+                        let el = null;
+                        if (target !== "") {{
+                            el = document.querySelector('[data-mcp-ref="' + target + '"]');
+                            if (!el) {{
+                                try {{ el = document.querySelector(target); }} catch(e) {{}}
+                            }}
+                            if (!el) {{
+                                const tLower = target.toLowerCase();
+                                const candidates = Array.from(document.querySelectorAll('a, button, input[type="button"], input[type="submit"], [role="button"], span, div, li, h1, h2, h3, h4, p'));
+                                el = candidates.find(c => {{
+                                    const text = (c.innerText || c.textContent || '').trim().toLowerCase();
+                                    const aria = (c.getAttribute('aria-label') || '').trim().toLowerCase();
+                                    const val = (c.value || '').trim().toLowerCase();
+                                    return text === tLower || aria === tLower || val === tLower;
+                                }});
+                                if (!el) {{
+                                    el = candidates.find(c => {{
+                                        const text = (c.innerText || c.textContent || '').trim().toLowerCase();
+                                        return text.includes(tLower) && text.length <= tLower.length + 30;
+                                    }});
+                                }}
+                                if (!el) {{
+                                    el = candidates.find(c => {{
+                                        const href = (c.getAttribute('href') || '').toLowerCase();
+                                        return href.length > 0 && href.includes(tLower);
+                                    }});
+                                }}
+                            }}
+                        }}
                         if (el) {{
-                            el.focus();
-                            el.click();
+                            const clickable = el.closest('a, button, [role="button"], input[type="button"], input[type="submit"]') || el;
+                            clickable.scrollIntoView({{ behavior: 'auto', block: 'center' }});
+                            clickable.focus();
+                            const opts = {{ bubbles: true, cancelable: true, view: window }};
+                            clickable.dispatchEvent(new MouseEvent('mousedown', opts));
+                            clickable.dispatchEvent(new MouseEvent('mouseup', opts));
+                            clickable.click();
+                            if (clickable.tagName && clickable.tagName.toLowerCase() === 'a' && clickable.href && !clickable.href.startsWith('javascript:')) {{
+                                window.location.href = clickable.href;
+                            }}
+                            return true;
+                        }}
+                        return false;
+                    }})();
+                    "#,
+                    target_ref
+                ),
+                "hover" => format!(
+                    r#"
+                    (function() {{
+                        let el = document.querySelector('[data-mcp-ref="{0}"]');
+                        if (!el && "{0}" !== "") {{
+                            try {{ el = document.querySelector("{0}"); }} catch(e) {{}}
+                        }}
+                        if (el) {{
+                            el.scrollIntoView({{ behavior: 'auto', block: 'nearest' }});
+                            const opts = {{ bubbles: true, cancelable: true, view: window }};
+                            el.dispatchEvent(new MouseEvent('mouseover', opts));
+                            el.dispatchEvent(new MouseEvent('mouseenter', opts));
                             return true;
                         }}
                         return false;
@@ -472,10 +592,24 @@ async fn handle_tool_call(
                 "type" => format!(
                     r#"
                     (function() {{
-                        const el = document.querySelector('[data-mcp-ref="{}"]');
+                        let el = document.querySelector('[data-mcp-ref="{0}"]');
+                        if (!el && "{0}" !== "") {{
+                            try {{ el = document.querySelector("{0}"); }} catch(e) {{}}
+                        }}
                         if (el) {{
+                            el.scrollIntoView({{ behavior: 'auto', block: 'nearest' }});
                             el.focus();
-                            el.value = {:?};
+                            try {{
+                                const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value')?.set
+                                    || Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype, 'value')?.set;
+                                if (setter) {{
+                                    setter.call(el, {1:?});
+                                }} else {{
+                                    el.value = {1:?};
+                                }}
+                            }} catch(e) {{
+                                el.value = {1:?};
+                            }}
                             el.dispatchEvent(new Event('input', {{ bubbles: true }}));
                             el.dispatchEvent(new Event('change', {{ bubbles: true }}));
                             return true;
@@ -487,9 +621,52 @@ async fn handle_tool_call(
                 ),
                 "scroll" => format!(
                     r#"
-                    window.scrollBy({{ top: {}, behavior: 'smooth' }});
+                    (function() {{
+                        if ("{0}" !== "") {{
+                            let targetEl = document.querySelector('[data-mcp-ref="{0}"]');
+                            if (!targetEl) {{
+                                try {{ targetEl = document.querySelector("{0}"); }} catch(e) {{}}
+                            }}
+                            if (targetEl) {{
+                                targetEl.scrollIntoView({{ behavior: 'smooth', block: 'center' }});
+                                return true;
+                            }}
+                        }}
+
+                        if ({1}) {{
+                            window.scrollTo({{ top: 0, behavior: 'smooth' }});
+                            if (document.scrollingElement) document.scrollingElement.scrollTop = 0;
+                            document.documentElement.scrollTop = 0;
+                            document.body.scrollTop = 0;
+                            return true;
+                        }}
+                        if ({2}) {{
+                            window.scrollTo({{ top: 999999, behavior: 'smooth' }});
+                            if (document.scrollingElement) document.scrollingElement.scrollTop = 999999;
+                            document.documentElement.scrollTop = 999999;
+                            document.body.scrollTop = 999999;
+                            return true;
+                        }}
+
+                        window.scrollBy({{ top: {3}, behavior: 'smooth' }});
+                        if (document.scrollingElement) {{
+                            document.scrollingElement.scrollTop += {3};
+                        }}
+                        document.documentElement.scrollTop += {3};
+                        document.body.scrollTop += {3};
+
+                        const allEls = document.querySelectorAll('main, div, section, article');
+                        for (let i = 0; i < allEls.length; i++) {{
+                            const c = allEls[i];
+                            const s = window.getComputedStyle(c);
+                            if ((s.overflowY === 'auto' || s.overflowY === 'scroll') && c.scrollHeight > c.clientHeight) {{
+                                c.scrollTop += {3};
+                            }}
+                        }}
+                        return true;
+                    }})();
                     "#,
-                    value.parse::<i32>().unwrap_or(300)
+                    target_ref, is_scroll_top, is_scroll_bottom, scroll_delta
                 ),
                 _ => return Err(format!("Unsupported interaction action: {}", action)),
             };

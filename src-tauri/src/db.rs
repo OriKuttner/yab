@@ -103,6 +103,10 @@ fn init_db() -> Result<Connection, String> {
         "ALTER TABLE session_tabs ADD COLUMN profile TEXT NOT NULL DEFAULT 'default'",
         [],
     );
+    let _ = conn.execute(
+        "ALTER TABLE session_tabs ADD COLUMN zoom_percent REAL NOT NULL DEFAULT 100.0",
+        [],
+    );
 
     Ok(conn)
 }

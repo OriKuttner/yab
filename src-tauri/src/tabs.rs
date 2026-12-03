@@ -545,6 +545,20 @@ pub fn zoom_active_tab(app: &AppHandle, tab_id: Option<&str>, action: &str) {
     }
 }
 
+#[tauri::command]
+pub fn set_tab_zoom(app: AppHandle, tab_id: String, zoom_percent: f64) {
+    if let Some(wv) = get_active_tab_webview(&app, Some(&tab_id)) {
+        #[cfg(target_os = "linux")]
+        {
+            use webkit2gtk::WebViewExt;
+            let level = (zoom_percent / 100.0).clamp(0.3, 3.0);
+            let _ = wv.with_webview(move |platform_webview| {
+                platform_webview.inner().set_zoom_level(level);
+            });
+        }
+    }
+}
+
 fn reload_active_tab_internal(app: &AppHandle, tab_id: Option<&str>, bypass_cache: bool) {
     if let Some(wv) = get_active_tab_webview(app, tab_id) {
         #[cfg(target_os = "linux")]

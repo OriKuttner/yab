@@ -47,6 +47,7 @@ pub struct SessionTab {
     pub favicon: String,
     pub is_active: bool,
     pub profile: Option<String>,
+    pub zoom_percent: Option<f64>,
 }
 
 #[tauri::command]
@@ -90,13 +91,14 @@ pub fn save_session(tabs: Vec<SessionTab>) -> Result<(), String> {
 
         let mut stmt = conn
             .prepare(
-                "INSERT INTO session_tabs (tab_id, url, title, favicon, is_active, position, profile)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                "INSERT INTO session_tabs (tab_id, url, title, favicon, is_active, position, profile, zoom_percent)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
             )
             .map_err(|e| e.to_string())?;
 
         for (idx, tab) in tabs.iter().enumerate() {
             let prof = tab.profile.as_deref().unwrap_or("default");
+            let zoom = tab.zoom_percent.unwrap_or(100.0);
             stmt.execute(params![
                 tab.tab_id,
                 tab.url,
@@ -104,7 +106,8 @@ pub fn save_session(tabs: Vec<SessionTab>) -> Result<(), String> {
                 tab.favicon,
                 if tab.is_active { 1 } else { 0 },
                 idx as i64,
-                prof
+                prof,
+                zoom,
             ])
             .map_err(|e| e.to_string())?;
         }
@@ -117,7 +120,7 @@ pub fn load_session() -> Result<Vec<SessionTab>, String> {
     with_db(|conn| {
         let mut stmt = conn
             .prepare(
-                "SELECT tab_id, url, title, favicon, is_active, profile
+                "SELECT tab_id, url, title, favicon, is_active, profile, zoom_percent
                  FROM session_tabs
                  ORDER BY position ASC",
             )
@@ -133,6 +136,7 @@ pub fn load_session() -> Result<Vec<SessionTab>, String> {
                     favicon: row.get(3)?,
                     is_active: is_active_int != 0,
                     profile: row.get(5).ok(),
+                    zoom_percent: row.get(6).ok(),
                 })
             })
             .map_err(|e| e.to_string())?;

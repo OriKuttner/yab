@@ -400,8 +400,10 @@ export class AppComponent {
           }
         }
       );
-      listen<{ tabId: string; zoomPercent: number }>("tab-zoom-changed", (event) => {
-        const { tabId, zoomPercent } = event.payload || {};
+      listen<any>("tab-zoom-changed", (event) => {
+        const p = event.payload || {};
+        const tabId = p.tabId || p.tab_id;
+        const zoomPercent = p.zoomPercent ?? p.zoom_percent;
         if (typeof zoomPercent === "number" && tabId) {
           this.tabs.update((list) =>
             list.map((t) => (t.id === tabId ? { ...t, zoomPercent } : t))
@@ -409,6 +411,7 @@ export class AppComponent {
           if (tabId === this.activeTabId()) {
             this.zoomPercent.set(zoomPercent);
           }
+          this.scheduleSessionSave();
         }
       });
       listen<{ tabId: string; matchCount: number }>("find-matches-updated", (event) => {
@@ -1760,6 +1763,12 @@ export class AppComponent {
               tabId: tab.id,
               profile: tab.profile || "default",
             });
+            if (tab.zoomPercent && tab.zoomPercent !== 100) {
+              await invoke("set_tab_zoom", {
+                tabId: tab.id,
+                zoomPercent: tab.zoomPercent,
+              });
+            }
           } else {
             await invoke("switch_tab", { tabId });
           }
@@ -1829,7 +1838,7 @@ export class AppComponent {
 
       if (this.settings().restore_session) {
         const sessionTabs = await invoke<
-          Array<{ tab_id: string; url: string; title: string; favicon: string; is_active: boolean; profile?: string }>
+          Array<{ tab_id: string; url: string; title: string; favicon: string; is_active: boolean; profile?: string; zoom_percent?: number }>
         >("load_session");
         if (sessionTabs && sessionTabs.length > 0 && this.tabs().length === 0) {
           const validTabs = sessionTabs.filter((st) => !!st.url);
@@ -1843,6 +1852,7 @@ export class AppComponent {
               isLoading: false,
               profile: st.profile || "default",
               isDiscarded: true,
+              zoomPercent: st.zoom_percent || 100,
             }));
             this.tabs.set(restoredTabs);
             const targetId = activeTab.tab_id || restoredTabs[restoredTabs.length - 1].id;
@@ -1877,6 +1887,7 @@ export class AppComponent {
           favicon: t.favicon || "",
           is_active: t.id === activeId,
           profile: t.profile || "default",
+          zoom_percent: t.zoomPercent || 100,
         }));
       try {
         const { invoke } = await import("@tauri-apps/api/core");
