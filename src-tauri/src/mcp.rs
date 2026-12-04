@@ -471,16 +471,12 @@ async fn handle_tool_call(
                 let tx_inner = tx_cell.clone();
                 let _ = webview.with_webview(move |platform_webview| {
                     let inner = platform_webview.inner();
-                    inner.run_javascript(&script_str, None::<&webkit2gtk::gio::Cancellable>, move |res| {
+                    inner.evaluate_javascript(&script_str, None, None, None::<&webkit2gtk::gio::Cancellable>, move |res| {
                         let mut guard = tx_inner.lock().unwrap();
                         if let Some(sender) = guard.take() {
                             match res {
-                                Ok(js_res) => {
-                                    if let Some(val) = js_res.js_value() {
-                                        let _ = sender.send(val.to_string());
-                                    } else {
-                                        let _ = sender.send("".to_string());
-                                    }
+                                Ok(val) => {
+                                    let _ = sender.send(val.to_string());
                                 }
                                 Err(e) => {
                                     let _ = sender.send(format!("Error extracting content: {}", e));

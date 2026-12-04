@@ -21,17 +21,35 @@ fn greet(name: &str) -> String {
 pub fn run() {
     tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, argv, _cwd| {
-            // Check if invoked with --pwa=<url>
+            // Check if invoked with --pwa
             let mut pwa_url = None;
-            for arg in &argv {
+            let mut custom_title = None;
+            let mut profile = None;
+
+            let mut i = 0;
+            while i < argv.len() {
+                let arg = &argv[i];
                 if let Some(url) = arg.strip_prefix("--pwa=") {
                     pwa_url = Some(url.to_string());
-                    break;
+                } else if arg == "--pwa" && i + 1 < argv.len() {
+                    i += 1;
+                    pwa_url = Some(argv[i].clone());
+                } else if let Some(t) = arg.strip_prefix("--title=") {
+                    custom_title = Some(t.to_string());
+                } else if arg == "--title" && i + 1 < argv.len() {
+                    i += 1;
+                    custom_title = Some(argv[i].clone());
+                } else if let Some(p) = arg.strip_prefix("--profile=") {
+                    profile = Some(p.to_string());
+                } else if arg == "--profile" && i + 1 < argv.len() {
+                    i += 1;
+                    profile = Some(argv[i].clone());
                 }
+                i += 1;
             }
 
             if let Some(url) = pwa_url {
-                let _ = pwa::open_pwa_window(app, &url, None);
+                let _ = pwa::open_pwa_window(app, &url, custom_title.as_deref(), profile.as_deref());
             } else {
                 if let Some(main_window) = app.get_window("main") {
                     let _ = main_window.unminimize();
@@ -44,6 +62,46 @@ pub fn run() {
         }))
         .plugin(tauri_plugin_opener::init())
         .setup(|app| {
+            // Check if initial startup requested a PWA window
+            let args: Vec<String> = std::env::args().collect();
+            let mut startup_pwa = None;
+            let mut startup_title = None;
+            let mut startup_profile = None;
+
+            let mut i = 0;
+            while i < args.len() {
+                let arg = &args[i];
+                if let Some(url) = arg.strip_prefix("--pwa=") {
+                    startup_pwa = Some(url.to_string());
+                } else if arg == "--pwa" && i + 1 < args.len() {
+                    i += 1;
+                    startup_pwa = Some(args[i].clone());
+                } else if let Some(t) = arg.strip_prefix("--title=") {
+                    startup_title = Some(t.to_string());
+                } else if arg == "--title" && i + 1 < args.len() {
+                    i += 1;
+                    startup_title = Some(args[i].clone());
+                } else if let Some(p) = arg.strip_prefix("--profile=") {
+                    startup_profile = Some(p.to_string());
+                } else if arg == "--profile" && i + 1 < args.len() {
+                    i += 1;
+                    startup_profile = Some(args[i].clone());
+                }
+                i += 1;
+            }
+
+            // If launched in PWA mode, ONLY open PWA window and skip main browser windows
+            if let Some(url) = startup_pwa {
+                crate::mcp::start_mcp_server(app.handle().clone());
+                let _ = pwa::open_pwa_window(
+                    app.handle(),
+                    &url,
+                    startup_title.as_deref(),
+                    startup_profile.as_deref(),
+                );
+                return Ok(());
+            }
+
             #[cfg(target_os = "linux")]
             {
                 gtk::Widget::set_default_direction(gtk::TextDirection::Ltr);
@@ -182,18 +240,6 @@ pub fn run() {
 
             // Start native MCP server on port 3567
             crate::mcp::start_mcp_server(app.handle().clone());
-
-            // Check if initial startup requested a PWA window
-            let mut startup_pwa = None;
-            for arg in std::env::args() {
-                if let Some(url) = arg.strip_prefix("--pwa=") {
-                    startup_pwa = Some(url.to_string());
-                    break;
-                }
-            }
-            if let Some(url) = startup_pwa {
-                let _ = pwa::open_pwa_window(app.handle(), &url, None);
-            }
 
             Ok(())
         })

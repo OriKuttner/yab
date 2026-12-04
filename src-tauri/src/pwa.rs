@@ -8,6 +8,7 @@ pub fn open_pwa_window(
     app: &AppHandle,
     target_url: &str,
     title: Option<&str>,
+    _profile: Option<&str>,
 ) -> Result<(), String> {
     let parsed_url = Url::parse(target_url).map_err(|e| format!("Invalid PWA URL: {}", e))?;
     let timestamp = std::time::SystemTime::now()
@@ -16,17 +17,47 @@ pub fn open_pwa_window(
         .as_millis();
     let window_label = format!("pwa-{}", timestamp);
 
-    let window_title = title.unwrap_or("Web App");
+    let initial_title = title.unwrap_or("");
 
     let ua = crate::tabs::get_user_agent();
-    let _window = WebviewWindowBuilder::new(app, &window_label, WebviewUrl::External(parsed_url))
-        .title(window_title)
+    let mut builder = WebviewWindowBuilder::new(app, &window_label, WebviewUrl::External(parsed_url))
+        .title(initial_title)
         .inner_size(1024.0, 768.0)
         .resizable(true)
         .decorations(true)
-        .user_agent(&ua)
+        .user_agent(&ua);
+
+    if let Some(prof) = _profile {
+        let p_path = if prof.starts_with('/') {
+            std::path::PathBuf::from(prof)
+        } else {
+            let home = std::env::var("HOME").unwrap_or_else(|_| "/tmp".to_string());
+            std::path::PathBuf::from(home).join(".config").join("yab").join("profiles").join(prof)
+        };
+        builder = builder.data_directory(p_path);
+    }
+
+    let window = builder
         .build()
         .map_err(|e| format!("Failed to create PWA window: {}", e))?;
+
+    if title.is_none() {
+        #[cfg(target_os = "linux")]
+        {
+            use webkit2gtk::WebViewExt;
+            let win = window.clone();
+            let _ = window.with_webview(move |platform_webview| {
+                let wv = platform_webview.inner();
+                wv.connect_title_notify(move |v| {
+                    if let Some(t) = v.title() {
+                        if !t.is_empty() {
+                            let _ = win.set_title(&t);
+                        }
+                    }
+                });
+            });
+        }
+    }
 
     Ok(())
 }

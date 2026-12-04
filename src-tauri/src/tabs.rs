@@ -2068,7 +2068,7 @@ pub fn open_tab(
                                 let target_url = url.to_string();
                                 let app_name = name.to_string();
                                 tauri::async_runtime::spawn(async move {
-                                    let _ = crate::pwa::open_pwa_window(&app, &target_url, Some(&app_name));
+                                    let _ = crate::pwa::open_pwa_window(&app, &target_url, Some(&app_name), None);
                                 });
                             }
                         } else {

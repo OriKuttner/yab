@@ -1,6 +1,6 @@
 [package]
 name = "yab"
-version = "0.1.16"
+version = "0.1.19"
 description = "A Tauri App"
 authors = ["you"]
 edition = "2024"
