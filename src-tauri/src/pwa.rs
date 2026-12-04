@@ -41,9 +41,17 @@ pub fn open_pwa_window(
         .build()
         .map_err(|e| format!("Failed to create PWA window: {}", e))?;
 
-    if title.is_none() {
-        #[cfg(target_os = "linux")]
-        {
+    #[cfg(target_os = "linux")]
+    {
+        use gtk::prelude::*;
+        if let Ok(gtk_win) = window.gtk_window() {
+            let win_for_keys = window.clone();
+            gtk_win.connect_key_press_event(move |_w, event| {
+                handle_pwa_key_press(&win_for_keys, event)
+            });
+        }
+
+        if title.is_none() {
             use webkit2gtk::WebViewExt;
             let win = window.clone();
             let _ = window.with_webview(move |platform_webview| {
@@ -60,6 +68,126 @@ pub fn open_pwa_window(
     }
 
     Ok(())
+}
+
+#[cfg(target_os = "linux")]
+fn handle_pwa_key_press(win: &tauri::WebviewWindow, event: &gdk::EventKey) -> glib::Propagation {
+    use gdk::keys::constants as keys;
+    use gdk::keys::Key;
+    use webkit2gtk::{WebInspectorExt, WebViewExt};
+
+    let state = event.state();
+    let hw = event.hardware_keycode();
+    let is_ctrl = state.contains(gdk::ModifierType::CONTROL_MASK);
+    let is_shift = state.contains(gdk::ModifierType::SHIFT_MASK);
+    let is_alt = state.contains(gdk::ModifierType::MOD1_MASK);
+    let keyval = event.keyval();
+
+    // Resolve the physical key's base Latin keyval (group 0, level 0) for layout independence
+    let base_keyval = gdk::Display::default()
+        .and_then(|d| gdk::Keymap::for_display(&d))
+        .and_then(|km| km.translate_keyboard_state(hw as u32, gdk::ModifierType::empty(), 0))
+        .map(|(k, _, _, _)| Key::from(k));
+
+    let matches = |vals: &[Key], hw_codes: &[u16]| -> bool {
+        vals.contains(&keyval)
+            || base_keyval.map_or(false, |bk| vals.contains(&bk))
+            || hw_codes.contains(&hw)
+    };
+
+    // F5 / Ctrl+R - Reload
+    if (!is_ctrl && !is_alt && keyval == keys::F5)
+        || (is_ctrl && !is_shift && !is_alt && matches(&[keys::r, keys::R], &[27]))
+    {
+        let _ = win.with_webview(|platform_webview| {
+            platform_webview.inner().reload();
+        });
+        return glib::Propagation::Stop;
+    }
+
+    // Ctrl+Shift+R / Ctrl+F5 - Hard reload
+    if (is_ctrl && is_shift && matches(&[keys::r, keys::R], &[27]))
+        || (is_ctrl && keyval == keys::F5)
+    {
+        let _ = win.with_webview(|platform_webview| {
+            platform_webview.inner().reload_bypass_cache();
+        });
+        return glib::Propagation::Stop;
+    }
+
+    // Ctrl + '+' / '=' / KP_Add - Zoom In
+    if is_ctrl && !is_alt && matches(&[keys::plus, keys::equal, keys::KP_Add], &[21, 86]) {
+        let _ = win.with_webview(|platform_webview| {
+            let wv = platform_webview.inner();
+            let current = wv.zoom_level();
+            wv.set_zoom_level((current + 0.1).min(5.0));
+        });
+        return glib::Propagation::Stop;
+    }
+
+    // Ctrl + '-' / '_' / KP_Subtract - Zoom Out
+    if is_ctrl && !is_alt && matches(&[keys::minus, keys::underscore, keys::KP_Subtract], &[20, 82]) {
+        let _ = win.with_webview(|platform_webview| {
+            let wv = platform_webview.inner();
+            let current = wv.zoom_level();
+            wv.set_zoom_level((current - 0.1).max(0.2));
+        });
+        return glib::Propagation::Stop;
+    }
+
+    // Ctrl + '0' - Reset zoom
+    if is_ctrl && !is_shift && !is_alt && matches(&[keys::_0, keys::KP_0], &[19, 90]) {
+        let _ = win.with_webview(|platform_webview| {
+            platform_webview.inner().set_zoom_level(1.0);
+        });
+        return glib::Propagation::Stop;
+    }
+
+    // F12 / Ctrl+Shift+I - DevTools
+    if (!is_ctrl && !is_alt && keyval == keys::F12)
+        || (is_ctrl && is_shift && matches(&[keys::i, keys::I], &[31]))
+    {
+        let _ = win.with_webview(|platform_webview| {
+            if let Some(inspector) = platform_webview.inner().inspector() {
+                inspector.show();
+            }
+        });
+        return glib::Propagation::Stop;
+    }
+
+    // F11 - Toggle Fullscreen
+    if !is_ctrl && !is_alt && keyval == keys::F11 {
+        if let Ok(is_fullscreen) = win.is_fullscreen() {
+            let _ = win.set_fullscreen(!is_fullscreen);
+        }
+        return glib::Propagation::Stop;
+    }
+
+    // Escape - Exit Fullscreen if active
+    if !is_ctrl && !is_shift && !is_alt && keyval == keys::Escape {
+        if let Ok(true) = win.is_fullscreen() {
+            let _ = win.set_fullscreen(false);
+            return glib::Propagation::Stop;
+        }
+    }
+
+    // Alt + Left - Go Back
+    if is_alt && !is_ctrl && keyval == keys::Left {
+        let _ = win.with_webview(|platform_webview| {
+            platform_webview.inner().go_back();
+        });
+        return glib::Propagation::Stop;
+    }
+
+    // Alt + Right - Go Forward
+    if is_alt && !is_ctrl && keyval == keys::Right {
+        let _ = win.with_webview(|platform_webview| {
+            platform_webview.inner().go_forward();
+        });
+        return glib::Propagation::Stop;
+    }
+
+    glib::Propagation::Proceed
 }
 
 /// Linux desktop file installer for PWA.
