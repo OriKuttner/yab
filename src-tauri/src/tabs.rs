@@ -493,6 +493,45 @@ pub fn open_devtools_active_tab(app: &AppHandle, tab_id: Option<&str>) {
     }
 }
 
+/// Captures a screenshot of the active tab, copies it to the GTK clipboard, and shows a toast.
+pub fn screenshot_active_tab(app: &AppHandle, tab_id: Option<&str>) {
+    if let Some(wv) = get_active_tab_webview(app, tab_id) {
+        #[cfg(target_os = "linux")]
+        {
+            let _ = wv.with_webview(move |platform_webview| {
+                use gtk::prelude::*;
+                use webkit2gtk::WebViewExt;
+                let inner = platform_webview.inner();
+                let width = inner.allocated_width();
+                let height = inner.allocated_height();
+                if width <= 0 || height <= 0 {
+                    return;
+                }
+                let surface = match gdk::cairo::ImageSurface::create(gdk::cairo::Format::ARgb32, width, height) {
+                    Ok(s) => s,
+                    Err(_) => return,
+                };
+                let cr = match gdk::cairo::Context::new(&surface) {
+                    Ok(c) => c,
+                    Err(_) => return,
+                };
+                inner.draw(&cr);
+                drop(cr);
+
+                let pixbuf = match gdk::pixbuf_get_from_surface(&surface, 0, 0, width, height) {
+                    Some(p) => p,
+                    None => return,
+                };
+                let clipboard = gtk::Clipboard::get(&gdk::SELECTION_CLIPBOARD);
+                clipboard.set_image(&pixbuf);
+
+                let script = "(()=>{let t=document.createElement('div');t.textContent='Screen shot copied to clipboard';t.style.cssText='position:fixed;bottom:24px;left:50%;transform:translateX(-50%);background:#1f2937;color:#fff;padding:10px 20px;border-radius:8px;font-family:sans-serif;font-size:14px;box-shadow:0 4px 12px rgba(0,0,0,0.3);z-index:2147483647;pointer-events:none;transition:opacity 0.3s;';document.body.appendChild(t);setTimeout(()=>{t.style.opacity='0';setTimeout(()=>t.remove(),300)},2000)})();";
+                inner.evaluate_javascript(script, None, None, None::<&webkit2gtk::gio::Cancellable>, |_| {});
+            });
+        }
+    }
+}
+
 #[tauri::command]
 pub fn open_devtools(app: AppHandle, tab_id: Option<String>) {
     open_devtools_active_tab(&app, tab_id.as_deref());
@@ -619,6 +658,12 @@ pub fn handle_gtk_key_press(app: &AppHandle, event: &gdk::EventKey) -> glib::Pro
     // F11 => Toggle Fullscreen
     if !is_ctrl && !is_shift && !is_alt && keyval == keys::F11 {
         toggle_fullscreen_internal(app);
+        return glib::Propagation::Stop;
+    }
+
+    // Ctrl + S => Capture screenshot to clipboard and show toast
+    if is_ctrl && !is_shift && !is_alt && matches(&[keys::s, keys::S], &[39]) {
+        screenshot_active_tab(app, None);
         return glib::Propagation::Stop;
     }
 
@@ -2479,6 +2524,12 @@ pub fn open_tab(
                 }
             });
 
+            // Route key press events from within the webview to handle_gtk_key_press (e.g. Ctrl+S screenshot, F12, F11)
+            let app_for_key = app_handle.clone();
+            wv.connect_key_press_event(move |_webview, event| {
+                handle_gtk_key_press(&app_for_key, event)
+            });
+
             // Stop spinner and render a friendly error page when navigation fails
             let app_for_fail = app_handle.clone();
             let id_for_fail = tab_id_for_wv.clone();
@@ -2582,51 +2633,9 @@ pub fn open_tab(
                 glib::Propagation::Proceed
             });
 
-            // Customize right-click context menu: replace "Open Link in New Window" with "Open Link in New Tab"
-            let app_for_menu = app_handle.clone();
-            wv.connect_context_menu(move |_wv, context_menu, _event, hit_test_result| {
-                use webkit2gtk::{
-                    ContextMenuAction, ContextMenuExt, ContextMenuItem, ContextMenuItemExt,
-                    HitTestResultExt,
-                };
-
-                if hit_test_result.context_is_link() {
-                    if let Some(uri) = hit_test_result.link_uri() {
-                        let url_str = uri.to_string();
-                        let mut insert_pos: i32 = 0;
-                        let mut to_remove = Vec::new();
-
-                        for (idx, item) in context_menu.items().into_iter().enumerate() {
-                            if item.stock_action() == ContextMenuAction::OpenLinkInNewWindow {
-                                insert_pos = idx as i32;
-                                to_remove.push(item);
-                            }
-                        }
-
-                        for item in to_remove {
-                            context_menu.remove(&item);
-                        }
-
-                        let action = webkit2gtk::gio::SimpleAction::new("open-link-in-new-tab", None);
-                        let app_clone = app_for_menu.clone();
-                        action.connect_activate(move |_action, _param| {
-                            if let Some(overlay) = app_clone.get_webview_window("overlay") {
-                                let _ = overlay.emit("open-url-in-new-tab", url_str.clone());
-                            }
-                        });
-
-                        let new_tab_item = ContextMenuItem::from_gaction(
-                            &action,
-                            "Open Link in New Tab",
-                            None,
-                        );
-                        context_menu.insert(&new_tab_item, insert_pos);
-                    }
-                }
-
-                // Return false so WebKitGTK still displays the customized menu
-                false
-            });
+            // Context menu handling
+            // Note: Avoid custom GAction without window ActionGroup registration which triggers
+            // GLib-GObject-CRITICAL g_signal_handlers_disconnect_matched and teardown crashes in WebKit2GTK.
 
             // Never block popups / window.open() by default
             use webkit2gtk::{DownloadExt, SettingsExt};

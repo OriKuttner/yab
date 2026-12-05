@@ -65,6 +65,7 @@ Vector Browser ships with an embedded **Axum** HTTP/SSE JSON-RPC 2.0 MCP server 
 | Shortcut | Action |
 | :--- | :--- |
 | `Ctrl + T` | Toggle tab & address drawer / New tab |
+| `Ctrl + S` | Capture webview screenshot to clipboard |
 | `Ctrl + F` | Open Find-in-Page bar |
 | `Ctrl + +` / `Ctrl + -` | Zoom in / out (isolated per tab) |
 | `Ctrl + Click` / `Middle Click` | Open link in background tab |
@@ -123,6 +124,17 @@ npm run tauri dev
 npm run build:deb
 ```
 This runs `./build-deb.sh` and outputs `yab.deb` ready for installation via `sudo dpkg -i yab.deb`.
+
+#### Version Management & Bumping
+The project's single source of truth for versioning is **`src-tauri/tauri.conf.json`**.
+
+When `./build-deb.sh` is executed:
+1. It reads the current version from `src-tauri/tauri.conf.json`.
+2. Automatically increments the **PATCH** version (e.g. `0.2.0` → `0.2.1`).
+3. Automatically synchronizes and overwrites the version across `package.json`, `src-tauri/Cargo.toml`, and the Debian `control` file.
+
+> **Note on Changing Major/Minor Versions:**  
+> Do not manually edit `package.json` or `Cargo.toml` (they will be overwritten on build). To bump a **MAJOR** or **MINOR** version (e.g., from `0.1.x` to `0.2.0`), update `"version": "0.2.0"` in **`src-tauri/tauri.conf.json`** using a valid three-part SemVer string. The next build will automatically propagate it.
 
 ---
 

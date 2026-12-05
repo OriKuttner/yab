@@ -25,11 +25,10 @@ impl AdBlockManager {
     }
 
     pub fn apply_to_webview(&self, wv: &WebView) {
-        // 1. Hardware acceleration & smooth scrolling settings for WebKitGTK
+        // 1. Keep software rendering & smooth scrolling settings for WebKitGTK
         if let Some(settings) = WebViewExt::settings(wv) {
-            settings.set_hardware_acceleration_policy(webkit2gtk::HardwareAccelerationPolicy::Always);
+            settings.set_hardware_acceleration_policy(webkit2gtk::HardwareAccelerationPolicy::Never);
             settings.set_enable_smooth_scrolling(true);
-            settings.set_enable_webgl(true);
             settings.set_media_playback_requires_user_gesture(false);
             settings.set_media_playback_allows_inline(true);
         }

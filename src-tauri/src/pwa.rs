@@ -1,6 +1,6 @@
 use std::fs;
 use std::path::PathBuf;
-use tauri::{AppHandle, WebviewUrl, WebviewWindowBuilder};
+use tauri::{AppHandle, Manager, WebviewUrl, WebviewWindowBuilder};
 use url::Url;
 
 /// Opens a standalone PWA window without browser chrome / overlay.
@@ -10,13 +10,20 @@ pub fn open_pwa_window(
     title: Option<&str>,
     _profile: Option<&str>,
 ) -> Result<(), String> {
-    let parsed_url = Url::parse(target_url).map_err(|e| format!("Invalid PWA URL: {}", e))?;
-    let timestamp = std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .unwrap_or_default()
-        .as_millis();
-    let window_label = format!("pwa-{}", timestamp);
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    target_url.hash(&mut hasher);
+    let window_label = format!("pwa-{:x}", hasher.finish());
 
+    // If a PWA window for this URL is already open, bring it to focus instead of opening a duplicate
+    if let Some(existing_win) = app.get_webview_window(&window_label) {
+        let _ = existing_win.unminimize();
+        let _ = existing_win.show();
+        let _ = existing_win.set_focus();
+        return Ok(());
+    }
+
+    let parsed_url = Url::parse(target_url).map_err(|e| format!("Invalid PWA URL: {}", e))?;
     let initial_title = title.unwrap_or("");
 
     let ua = crate::tabs::get_user_agent();
@@ -51,20 +58,34 @@ pub fn open_pwa_window(
             });
         }
 
-        if title.is_none() {
-            use webkit2gtk::WebViewExt;
-            let win = window.clone();
-            let _ = window.with_webview(move |platform_webview| {
-                let wv = platform_webview.inner();
+        use webkit2gtk::{SettingsExt, WebViewExt};
+        let win = window.clone();
+        let has_explicit_title = title.is_some();
+        let _ = window.with_webview(move |platform_webview| {
+            let wv = platform_webview.inner();
+
+            // Enable developer tools (Inspect Element, F12, Ctrl+Shift+I)
+            if let Some(settings) = WebViewExt::settings(&wv) {
+                settings.set_enable_developer_extras(true);
+            }
+
+            // Route key press events directly from the webview to handle_pwa_key_press
+            let win_for_pwa_keys = win.clone();
+            wv.connect_key_press_event(move |_wv, event| {
+                handle_pwa_key_press(&win_for_pwa_keys, event)
+            });
+
+            if !has_explicit_title {
+                let win_clone = win.clone();
                 wv.connect_title_notify(move |v| {
                     if let Some(t) = v.title() {
                         if !t.is_empty() {
-                            let _ = win.set_title(&t);
+                            let _ = win_clone.set_title(&t);
                         }
                     }
                 });
-            });
-        }
+            }
+        });
     }
 
     Ok(())
@@ -150,6 +171,37 @@ fn handle_pwa_key_press(win: &tauri::WebviewWindow, event: &gdk::EventKey) -> gl
         let _ = win.with_webview(|platform_webview| {
             if let Some(inspector) = platform_webview.inner().inspector() {
                 inspector.show();
+            }
+        });
+        return glib::Propagation::Stop;
+    }
+
+    // Ctrl + S - Capture screenshot to clipboard and show toast
+    if is_ctrl && !is_alt && matches(&[keys::s, keys::S], &[39]) {
+        let _ = win.with_webview(|platform_webview| {
+            use gtk::prelude::*;
+            use webkit2gtk::WebViewExt;
+            let wv = platform_webview.inner();
+            let width = wv.allocated_width();
+            let height = wv.allocated_height();
+            if width > 0 && height > 0 {
+                let surface = gdk::cairo::ImageSurface::create(gdk::cairo::Format::ARgb32, width, height);
+                if let Ok(surface) = surface {
+                    if let Ok(cr) = gdk::cairo::Context::new(&surface) {
+                        wv.draw(&cr);
+                        if let Some(pixbuf) = gdk::pixbuf_get_from_surface(&surface, 0, 0, width, height) {
+                            let clipboard = gtk::Clipboard::get(&gdk::SELECTION_CLIPBOARD);
+                            clipboard.set_image(&pixbuf);
+                            wv.evaluate_javascript(
+                                "(()=>{let t=document.createElement('div');t.textContent='Screen shot copied to clipboard';t.style.cssText='position:fixed;bottom:24px;left:50%;transform:translateX(-50%);background:#1f2937;color:#fff;padding:10px 20px;border-radius:8px;font-family:sans-serif;font-size:14px;box-shadow:0 4px 12px rgba(0,0,0,0.3);z-index:2147483647;pointer-events:none;transition:opacity 0.3s;';document.body.appendChild(t);setTimeout(()=>{t.style.opacity='0';setTimeout(()=>t.remove(),300);},2500);})();",
+                                None,
+                                None,
+                                None::<&webkit2gtk::gio::Cancellable>,
+                                |_| (),
+                            );
+                        }
+                    }
+                }
             }
         });
         return glib::Propagation::Stop;
@@ -444,13 +496,15 @@ pub const PWA_INJECTION_SCRIPT: &str = r#"
     }
 
     let lastEvent = null;
+    let promptDispatched = false;
     function dispatchPrompt() {
+        if (promptDispatched) return;
         const manifestLink = document.querySelector('link[rel="manifest"]');
         if (!manifestLink) {
-            // logPwa('dispatchPrompt: No <link rel="manifest"> found in DOM for ' + window.location.href);
             return;
         }
 
+        promptDispatched = true;
         logPwa('dispatchPrompt: Found manifest: ' + manifestLink.href + ', dispatching beforeinstallprompt event');
         const event = new window.BeforeInstallPromptEvent();
         lastEvent = event;
@@ -460,8 +514,6 @@ pub const PWA_INJECTION_SCRIPT: &str = r#"
             logPwa('Calling window.onbeforeinstallprompt handler');
             try { window.onbeforeinstallprompt(event); } catch(e) { logPwa('Error in onbeforeinstallprompt', e); }
         }
-        // If we are in the main browser window (not standalone) and not running installed app,
-        // ensure stale localStorage flags do not hide the install button
         if (window.location.hostname.includes('hbreader.app')) {
             if (localStorage.getItem('pwa-installed') === 'true') {
                 logPwa('Found pwa-installed=true in localStorage, clearing it so install button shows');
@@ -484,7 +536,6 @@ pub const PWA_INJECTION_SCRIPT: &str = r#"
         }
     }
 
-    // Intercept future addEventListener calls for beforeinstallprompt in case SPA registers later
     if (!window.__vectorPwaListenerWrapped) {
         window.__vectorPwaListenerWrapped = true;
         const originalAddEventListener = window.addEventListener;
@@ -508,16 +559,13 @@ pub const PWA_INJECTION_SCRIPT: &str = r#"
         };
     }
 
-    // Dispatch as soon as DOM is ready, and also on load event, plus a delayed check for SPAs
     if (document.readyState === 'loading') {
         document.addEventListener('DOMContentLoaded', dispatchPrompt);
     } else {
         dispatchPrompt();
     }
     window.addEventListener('load', dispatchPrompt);
-    setTimeout(dispatchPrompt, 500);
-    setTimeout(dispatchPrompt, 1500);
-    setTimeout(dispatchPrompt, 3000);
+    setTimeout(dispatchPrompt, 1000);
 })();
 "#;
 
