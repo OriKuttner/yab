@@ -1,6 +1,6 @@
 [package]
 name = "yab"
-version = "0.2.24"
+version = "0.2.26"
 description = "Vector Browser (Yet Another Browser)"
 authors = ["Ori Kuttner"]
 edition = "2024"

@@ -390,7 +390,7 @@
   <div
     class="password-card"
     [class.below-bar]="isUrlBarVisible()"
-    *ngIf="savePrompt() as prompt"
+    *ngIf="!isDrawerOpen() && savePrompt() as prompt"
   >
     <div class="password-card-header">
       <div class="password-icon">
@@ -437,7 +437,7 @@
   <div
     class="password-card"
     [class.below-bar]="isUrlBarVisible()"
-    *ngIf="!savePrompt() && autofillPrompt() as af"
+    *ngIf="!isDrawerOpen() && !savePrompt() && autofillPrompt() as af"
   >
     <div class="password-card-header">
       <div class="password-icon">

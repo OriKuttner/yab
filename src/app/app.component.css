@@ -851,6 +851,10 @@ body, html {
   transition: top 0.2s cubic-bezier(0.16, 1, 0.3, 1);
 }
 
+.browser-shell.drawer-open .password-card {
+  display: none !important;
+}
+
 .password-card.below-bar {
   top: 52px;
 }

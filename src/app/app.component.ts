@@ -556,6 +556,8 @@ export class AppComponent {
   private openDrawerFromShortcut() {
     this.clearAutoHideTimer();
     this.clearSuggestions();
+    this.autofillPrompt.set(null);
+    this.savePrompt.set(null);
     this.isMenuOpen.set(false);
     this.isHoveringTop.set(true);
     this.isDrawerOpen.set(true);
@@ -568,6 +570,8 @@ export class AppComponent {
   async onTopBarMouseMove(event: MouseEvent) {
     if (event.clientX <= 12 && event.clientY <= 12 && !this.isDrawerOpen()) {
       this.clearAutoHideTimer();
+      this.autofillPrompt.set(null);
+      this.savePrompt.set(null);
       this.isHoveringTop.set(true);
       this.isDrawerOpen.set(true);
       try {
@@ -1361,6 +1365,8 @@ export class AppComponent {
     this.isMenuOpen.set(false);
     this.clearSuggestions();
     if (next) {
+      this.autofillPrompt.set(null);
+      this.savePrompt.set(null);
       this.startDrawerAutoCloseTimer();
     } else {
       this.clearDrawerAutoCloseTimer();
