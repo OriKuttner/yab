@@ -328,3 +328,9 @@ pub fn create_main_browser_windows(app: &tauri::AppHandle) -> Result<(), Box<dyn
 
     Ok(())
 }
+
+/// Runs the lightweight MCP stdio proxy without initializing Tauri or WebKitGTK.
+pub fn run_mcp_stdio() {
+    let rt = tokio::runtime::Runtime::new().expect("Failed to create tokio runtime");
+    rt.block_on(mcp::run_stdio_loop());
+}

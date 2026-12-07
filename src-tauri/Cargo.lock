@@ -5581,7 +5581,7 @@ dependencies = [
 
 [[package]]
 name = "yab"
-version = "0.2.26"
+version = "0.2.27"
 dependencies = [
  "axum",
  "chacha20poly1305",

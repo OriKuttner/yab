@@ -738,6 +738,92 @@ async fn handle_tool_call(
     }
 }
 
+async fn ensure_browser_running() -> Result<(), String> {
+    if tokio::net::TcpStream::connect("127.0.0.1:3567").await.is_ok() {
+        return Ok(());
+    }
+
+    let exe = std::env::current_exe().map_err(|e| format!("Failed to locate yab binary: {}", e))?;
+    std::process::Command::new(exe)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .map_err(|e| format!("Failed to launch yab: {}", e))?;
+
+    for _ in 0..75 {
+        tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+        if tokio::net::TcpStream::connect("127.0.0.1:3567").await.is_ok() {
+            return Ok(());
+        }
+    }
+
+    Err("Timed out waiting for yab MCP server on 127.0.0.1:3567".to_string())
+}
+
+pub async fn run_stdio_loop() {
+    use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+
+    let dummy_state = McpState {
+        app_handle: None,
+        sessions: Arc::new(tokio::sync::RwLock::new(HashMap::new())),
+        pending_contents: Arc::new(tokio::sync::RwLock::new(HashMap::new())),
+    };
+
+    let client = reqwest::Client::new();
+    let mut lines = BufReader::new(tokio::io::stdin()).lines();
+    let mut stdout = tokio::io::stdout();
+
+    while let Ok(Some(line)) = lines.next_line().await {
+        let trimmed = line.trim();
+        if trimmed.is_empty() {
+            continue;
+        }
+
+        let msg: Value = match serde_json::from_str(trimmed) {
+            Ok(v) => v,
+            Err(_) => continue,
+        };
+
+        let method = msg.get("method").and_then(|m| m.as_str()).unwrap_or("");
+        let has_id = msg.get("id").is_some();
+
+        let response = if !has_id || matches!(method, "initialize" | "ping" | "tools/list") {
+            process_rpc_message(&dummy_state, msg.clone()).await
+        } else {
+            let req_id = msg.get("id").cloned().unwrap_or(Value::Null);
+            match ensure_browser_running().await {
+                Ok(()) => match client
+                    .post("http://127.0.0.1:3567/message")
+                    .json(&msg)
+                    .send()
+                    .await
+                {
+                    Ok(resp) => resp.json::<Value>().await.ok(),
+                    Err(e) => Some(json!({
+                        "jsonrpc": "2.0",
+                        "id": req_id,
+                        "error": { "code": -32000, "message": format!("Failed to reach yab MCP: {}", e) }
+                    })),
+                },
+                Err(e) => Some(json!({
+                    "jsonrpc": "2.0",
+                    "id": req_id,
+                    "error": { "code": -32000, "message": e }
+                })),
+            }
+        };
+
+        if let Some(resp) = response {
+            if let Ok(out) = serde_json::to_string(&resp) {
+                let _ = stdout.write_all(out.as_bytes()).await;
+                let _ = stdout.write_all(b"\n").await;
+                let _ = stdout.flush().await;
+            }
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

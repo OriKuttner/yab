@@ -2,6 +2,11 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 fn main() {
+    if std::env::args().any(|a| a == "--mcp-stdio") {
+        yab_lib::run_mcp_stdio();
+        return;
+    }
+
     // Disable WebKitGTK DMA-BUF renderer on Linux to prevent display server freezes on X11/MATE
     #[cfg(target_os = "linux")]
     unsafe {
