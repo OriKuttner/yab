@@ -27,12 +27,21 @@ pub fn open_pwa_window(
     let initial_title = title.unwrap_or("");
 
     let ua = crate::tabs::get_user_agent();
+    let saved_state = load_pwa_window_state(&window_label);
+    let (init_w, init_h) = saved_state
+        .map(|(_, _, w, h)| (w.max(320) as f64, h.max(240) as f64))
+        .unwrap_or((1024.0, 768.0));
+
     let mut builder = WebviewWindowBuilder::new(app, &window_label, WebviewUrl::External(parsed_url))
         .title(initial_title)
-        .inner_size(1024.0, 768.0)
+        .inner_size(init_w, init_h)
         .resizable(true)
         .decorations(true)
         .user_agent(&ua);
+
+    if let Some((x, y, _, _)) = saved_state {
+        builder = builder.position(x as f64, y as f64);
+    }
 
     if let Some(prof) = _profile {
         let p_path = if prof.starts_with('/') {
@@ -52,14 +61,31 @@ pub fn open_pwa_window(
     {
         use gtk::prelude::*;
         if let Ok(gtk_win) = window.gtk_window() {
+            if let Some(icon_path) = find_pwa_icon_path(title, target_url) {
+                let _ = gtk_win.set_icon_from_file(&icon_path);
+            }
+
+            let label_for_save = window_label.clone();
+            gtk_win.connect_delete_event(move |w, _| {
+                let (x, y) = w.position();
+                let (width, height) = w.size();
+                save_pwa_window_state(&label_for_save, x, y, width, height);
+                glib::Propagation::Proceed
+            });
+
             let win_for_keys = window.clone();
             gtk_win.connect_key_press_event(move |_w, event| {
                 handle_pwa_key_press(&win_for_keys, event)
             });
         }
 
-        use webkit2gtk::{SettingsExt, WebViewExt};
+        use webkit2gtk::{SettingsExt, WebContextExt, WebViewExt};
         let win = window.clone();
+        let app_for_policy = app.clone();
+        let app_for_ctx = app.clone();
+        let pwa_host = Url::parse(target_url)
+            .ok()
+            .and_then(|u| u.host_str().map(|h| h.to_string()));
         let has_explicit_title = title.is_some();
         let _ = window.with_webview(move |platform_webview| {
             let wv = platform_webview.inner();
@@ -67,14 +93,42 @@ pub fn open_pwa_window(
             // Enable developer tools (Inspect Element, F12, Ctrl+Shift+I)
             if let Some(settings) = WebViewExt::settings(&wv) {
                 settings.set_enable_developer_extras(true);
+                settings.set_javascript_can_open_windows_automatically(true);
+                settings.set_enable_media_stream(true);
             }
 
             if let Some(ucm) = WebViewExt::user_content_manager(&wv) {
+                setup_pwa_standalone_spoof(&ucm);
                 setup_clipboard_bridge(&ucm, Some(&wv));
+                setup_pwa_credentials(&ucm, &wv);
+            }
+
+            if let Ok(gtk_win_for_fav) = win.gtk_window() {
+                if let Some(ctx) = wv.context() {
+                    ctx.set_favicon_database_directory(None);
+                }
+                wv.connect_favicon_notify(move |v| {
+                    if let Some(surface) = v.favicon() {
+                        let w = unsafe {
+                            gdk::cairo::ffi::cairo_image_surface_get_width(surface.to_raw_none())
+                        };
+                        let h = unsafe {
+                            gdk::cairo::ffi::cairo_image_surface_get_height(surface.to_raw_none())
+                        };
+                        if w > 0 && h > 0 {
+                            if let Some(pixbuf) = gdk::pixbuf_get_from_surface(&surface, 0, 0, w, h) {
+                                gtk_win_for_fav.set_icon(Some(&pixbuf));
+                            }
+                        }
+                    }
+                });
             }
 
             setup_pwa_downloads(&wv);
             setup_pwa_script_dialogs(&wv);
+            setup_new_window_policy(&wv, &app_for_policy, pwa_host);
+            setup_permissions(&wv);
+            setup_pwa_context_menu(&wv, &app_for_ctx);
 
             // Route key press events directly from the webview to handle_pwa_key_press
             let win_for_pwa_keys = win.clone();
@@ -96,6 +150,570 @@ pub fn open_pwa_window(
     }
 
     Ok(())
+}
+
+fn pwa_window_state_path() -> Option<PathBuf> {
+    let home = std::env::var("HOME").ok()?;
+    Some(PathBuf::from(home).join(".config").join("yab").join("pwa-window-state.json"))
+}
+
+fn load_pwa_window_state(label: &str) -> Option<(i32, i32, i32, i32)> {
+    let path = pwa_window_state_path()?;
+    let data = fs::read_to_string(path).ok()?;
+    let map: std::collections::HashMap<String, (i32, i32, i32, i32)> =
+        serde_json::from_str(&data).ok()?;
+    map.get(label).copied()
+}
+
+fn save_pwa_window_state(label: &str, x: i32, y: i32, w: i32, h: i32) {
+    let Some(path) = pwa_window_state_path() else {
+        return;
+    };
+    if let Some(parent) = path.parent() {
+        let _ = fs::create_dir_all(parent);
+    }
+    let mut map: std::collections::HashMap<String, (i32, i32, i32, i32)> = fs::read_to_string(&path)
+        .ok()
+        .and_then(|d| serde_json::from_str(&d).ok())
+        .unwrap_or_default();
+    map.insert(label.to_string(), (x, y, w, h));
+    if let Ok(json) = serde_json::to_string_pretty(&map) {
+        let _ = fs::write(path, json);
+    }
+}
+
+fn find_pwa_icon_path(title: Option<&str>, target_url: &str) -> Option<PathBuf> {
+    let home = std::env::var("HOME").ok()?;
+    let icons_dir = PathBuf::from(home).join(".local/share/yab/pwa-icons");
+    if !icons_dir.exists() {
+        return None;
+    }
+
+    let sanitize = |s: &str| -> String {
+        let out: String = s
+            .chars()
+            .map(|c| if c.is_ascii_alphanumeric() { c.to_ascii_lowercase() } else { '-' })
+            .collect();
+        out.trim_matches('-').to_string()
+    };
+
+    let mut candidates = Vec::new();
+    if let Some(t) = title {
+        let s = sanitize(t);
+        if !s.is_empty() {
+            candidates.push(format!("yab-pwa-{}", s));
+        }
+    }
+    if let Some(host) = Url::parse(target_url).ok().and_then(|u| u.host_str().map(|h| h.to_string())) {
+        let s = sanitize(&host);
+        if !s.is_empty() {
+            candidates.push(format!("yab-pwa-{}", s));
+        }
+    }
+
+    for stem in candidates {
+        for ext in ["png", "svg", "ico", "webp"] {
+            let p = icons_dir.join(format!("{}.{}", stem, ext));
+            if p.exists() {
+                return Some(p);
+            }
+        }
+    }
+    None
+}
+
+#[cfg(target_os = "linux")]
+fn setup_pwa_standalone_spoof(ucm: &webkit2gtk::UserContentManager) {
+    use webkit2gtk::{
+        UserContentInjectedFrames, UserContentManagerExt, UserScript, UserScriptInjectionTime,
+    };
+
+    const STANDALONE_SPOOF_JS: &str = r#"(function() {
+        try {
+            Object.defineProperty(window.navigator, 'standalone', {
+                get: function() { return true; },
+                configurable: true
+            });
+        } catch (_) {}
+        try {
+            const origMatchMedia = window.matchMedia.bind(window);
+            window.matchMedia = function(query) {
+                if (typeof query === 'string' && /display-mode\s*:\s*standalone/i.test(query)) {
+                    return {
+                        matches: true,
+                        media: query,
+                        onchange: null,
+                        addListener: function() {},
+                        removeListener: function() {},
+                        addEventListener: function() {},
+                        removeEventListener: function() {},
+                        dispatchEvent: function() { return false; }
+                    };
+                }
+                return origMatchMedia(query);
+            };
+        } catch (_) {}
+    })();"#;
+
+    let script = UserScript::new(
+        STANDALONE_SPOOF_JS,
+        UserContentInjectedFrames::AllFrames,
+        UserScriptInjectionTime::Start,
+        &[],
+        &[],
+    );
+    ucm.add_script(&script);
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) fn setup_new_window_policy(
+    wv: &webkit2gtk::WebView,
+    app: &AppHandle,
+    pwa_host: Option<String>,
+) {
+    use glib::object::Cast;
+    use tauri::Emitter;
+    use webkit2gtk::{NavigationPolicyDecisionExt, PolicyDecisionExt, URIRequestExt, WebViewExt};
+
+    let app_for_policy = app.clone();
+    wv.connect_decide_policy(move |webview, decision, decision_type| {
+        if decision_type != webkit2gtk::PolicyDecisionType::NewWindowAction {
+            return false;
+        }
+        let Some(nav_decision) = decision.downcast_ref::<webkit2gtk::NavigationPolicyDecision>() else {
+            return false;
+        };
+        let Some(nav_action) = nav_decision.navigation_action() else {
+            return false;
+        };
+        let Some(uri) = nav_action.request().and_then(|req| req.uri()) else {
+            return false;
+        };
+        let url_str = uri.to_string();
+        if url_str.is_empty() {
+            return false;
+        }
+
+        let target_host = Url::parse(&url_str)
+            .ok()
+            .and_then(|u| u.host_str().map(|h| h.to_string()));
+        let is_same_host = match (&pwa_host, &target_host) {
+            (Some(a), Some(b)) => a.eq_ignore_ascii_case(b),
+            _ => false,
+        };
+
+        if is_same_host {
+            webview.load_uri(&url_str);
+        } else if let Some(overlay) = app_for_policy.get_webview_window("overlay") {
+            let is_ctrl_or_middle =
+                (nav_action.modifiers() & gdk::ModifierType::CONTROL_MASK.bits()) != 0
+                    || nav_action.mouse_button() == 2;
+            let _ = overlay.emit(
+                "open-url-in-new-tab",
+                serde_json::json!({
+                    "url": url_str,
+                    "background": is_ctrl_or_middle,
+                }),
+            );
+        } else {
+            let _ = std::process::Command::new("xdg-open").arg(&url_str).spawn();
+        }
+
+        decision.ignore();
+        true
+    });
+}
+
+#[cfg(target_os = "linux")]
+fn setup_pwa_context_menu(wv: &webkit2gtk::WebView, app: &AppHandle) {
+    use tauri::Emitter;
+    use webkit2gtk::{
+        ContextMenuExt, ContextMenuItem, HitTestResultExt, WebViewExt,
+    };
+
+    let app_for_ctx = app.clone();
+    wv.connect_context_menu(move |webview, context_menu, _event, hit_test| {
+        let open_in_browser = |app_handle: &AppHandle, target: &str| {
+            if let Some(overlay) = app_handle.get_webview_window("overlay") {
+                let _ = overlay.emit(
+                    "open-url-in-new-tab",
+                    serde_json::json!({
+                        "url": target,
+                        "background": false,
+                    }),
+                );
+            } else {
+                let _ = std::process::Command::new("xdg-open").arg(target).spawn();
+            }
+        };
+
+        if hit_test.context_is_link() {
+            if let Some(link_uri) = hit_test.link_uri() {
+                let link_str = link_uri.to_string();
+                let action = webkit2gtk::gio::SimpleAction::new("open-link-browser", None);
+                let app_clone = app_for_ctx.clone();
+                action.connect_activate(move |_, _| {
+                    open_in_browser(&app_clone, &link_str);
+                });
+                context_menu.append(&ContextMenuItem::new_separator());
+                context_menu.append(&ContextMenuItem::from_gaction(
+                    &action,
+                    "Open link in browser",
+                    None,
+                ));
+            }
+        }
+
+        if let Some(page_uri) = webview.uri() {
+            let page_str = page_uri.to_string();
+            if !page_str.is_empty() {
+                let action = webkit2gtk::gio::SimpleAction::new("open-page-browser", None);
+                let app_clone = app_for_ctx.clone();
+                action.connect_activate(move |_, _| {
+                    open_in_browser(&app_clone, &page_str);
+                });
+                context_menu.append(&ContextMenuItem::new_separator());
+                context_menu.append(&ContextMenuItem::from_gaction(
+                    &action,
+                    "Open page in browser",
+                    None,
+                ));
+            }
+        }
+
+        false
+    });
+}
+
+#[cfg(target_os = "linux")]
+pub(crate) fn setup_permissions(wv: &webkit2gtk::WebView) {
+    use glib::object::Cast;
+    use gtk::prelude::*;
+    use webkit2gtk::{PermissionRequestExt, UserMediaPermissionRequestExt, WebViewExt};
+
+    wv.connect_permission_request(move |webview, request| {
+        let (perm_type, perm_label) = if request.is::<webkit2gtk::GeolocationPermissionRequest>() {
+            ("geolocation", "Location")
+        } else if request.is::<webkit2gtk::NotificationPermissionRequest>() {
+            ("notifications", "Notifications")
+        } else if request.is::<webkit2gtk::UserMediaPermissionRequest>() {
+            if let Some(um) = request.downcast_ref::<webkit2gtk::UserMediaPermissionRequest>() {
+                if um.is_for_audio_device() && um.is_for_video_device() {
+                    ("camera_and_microphone", "Camera and Microphone")
+                } else if um.is_for_video_device() {
+                    ("camera", "Camera")
+                } else {
+                    ("microphone", "Microphone")
+                }
+            } else {
+                ("media", "Camera/Microphone")
+            }
+        } else {
+            ("site_permission", "Site Permission")
+        };
+
+        let uri = webview.uri().map(|u| u.to_string()).unwrap_or_default();
+        let origin = Url::parse(&uri)
+            .ok()
+            .and_then(|u| {
+                let scheme = u.scheme();
+                let host = u.host_str()?;
+                Some(match u.port() {
+                    Some(p) => format!("{}://{}:{}", scheme, host, p),
+                    None => format!("{}://{}", scheme, host),
+                })
+            })
+            .unwrap_or_else(|| uri.clone());
+
+        let saved: Option<String> = crate::db::with_db(|conn| {
+            let mut stmt = conn
+                .prepare("SELECT decision FROM site_permissions WHERE origin = ?1 AND permission_type = ?2")
+                .map_err(|e| e.to_string())?;
+            let mut rows = stmt
+                .query(rusqlite::params![origin, perm_type])
+                .map_err(|e| e.to_string())?;
+            if let Some(row) = rows.next().map_err(|e| e.to_string())? {
+                Ok(Some(row.get::<_, String>(0).map_err(|e| e.to_string())?))
+            } else {
+                Ok(None)
+            }
+        })
+        .unwrap_or(None);
+
+        if let Some(decision) = saved {
+            if decision == "allow" {
+                request.allow();
+            } else {
+                request.deny();
+            }
+            return true;
+        }
+
+        let parent = webview
+            .toplevel()
+            .and_then(|w| w.downcast::<gtk::Window>().ok());
+        let dialog = gtk::MessageDialog::new(
+            parent.as_ref(),
+            gtk::DialogFlags::MODAL | gtk::DialogFlags::DESTROY_WITH_PARENT,
+            gtk::MessageType::Question,
+            gtk::ButtonsType::None,
+            &format!("{} wants to access your {}", origin, perm_label),
+        );
+        dialog.add_button("Deny", gtk::ResponseType::Reject);
+        dialog.add_button("Allow", gtk::ResponseType::Accept);
+        dialog.set_default_response(gtk::ResponseType::Accept);
+
+        let response = dialog.run();
+        unsafe {
+            dialog.destroy();
+        }
+
+        let decision_str = if response == gtk::ResponseType::Accept {
+            request.allow();
+            "allow"
+        } else {
+            request.deny();
+            "deny"
+        };
+
+        let _ = crate::db::with_db(|conn| {
+            conn.execute(
+                "INSERT OR REPLACE INTO site_permissions (origin, permission_type, decision) VALUES (?1, ?2, ?3)",
+                rusqlite::params![origin, perm_type, decision_str],
+            )
+            .map_err(|e| e.to_string())?;
+            Ok(())
+        });
+
+        true
+    });
+}
+
+#[cfg(target_os = "linux")]
+fn setup_pwa_credentials(ucm: &webkit2gtk::UserContentManager, wv: &webkit2gtk::WebView) {
+    use glib::object::Cast;
+    use gtk::prelude::*;
+    use webkit2gtk::{
+        UserContentInjectedFrames, UserContentManagerExt, UserScript, UserScriptInjectionTime,
+        WebViewExt,
+    };
+
+    const PWA_CRED_SCRIPT: &str = r#"(function() {
+        if (window.__yabPwaCredsInit) return;
+        window.__yabPwaCredsInit = true;
+        function post(payload) {
+            try {
+                if (window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.vectorCredentials) {
+                    window.webkit.messageHandlers.vectorCredentials.postMessage(JSON.stringify(payload));
+                }
+            } catch (_) {}
+        }
+        function findUserInput(form) {
+            return form.querySelector('input[type="email"], input[type="text"], input[name*="user" i], input[name*="mail" i], input[autocomplete="username"]');
+        }
+        document.addEventListener('submit', function(e) {
+            const form = e.target;
+            if (!form || !form.querySelector) return;
+            const passEl = form.querySelector('input[type="password"]');
+            if (!passEl || !passEl.value) return;
+            const userEl = findUserInput(form);
+            post({ type: 'form_submit', username: userEl ? userEl.value : '', password: passEl.value });
+        }, true);
+        let detected = false;
+        function checkForm() {
+            if (detected) return;
+            if (document.querySelector('input[type="password"]')) {
+                detected = true;
+                post({ type: 'login_form_detected' });
+            }
+        }
+        if (document.readyState === 'loading') {
+            document.addEventListener('DOMContentLoaded', checkForm, { once: true });
+        } else {
+            checkForm();
+        }
+    })();"#;
+
+    let script = UserScript::new(
+        PWA_CRED_SCRIPT,
+        UserContentInjectedFrames::TopFrame,
+        UserScriptInjectionTime::End,
+        &[],
+        &[],
+    );
+    ucm.add_script(&script);
+    ucm.register_script_message_handler("vectorCredentials");
+
+    let wv_weak = glib::object::ObjectExt::downgrade(wv);
+    ucm.connect_script_message_received(Some("vectorCredentials"), move |_ucm, js_result| {
+        use crate::credentials::CredentialsStore;
+
+        let Some(wv_ref) = wv_weak.upgrade() else {
+            return;
+        };
+        let Some(uri_gstr) = wv_ref.uri() else {
+            return;
+        };
+        let uri_str = uri_gstr.to_string();
+        let Some(origin) = crate::credentials::extract_origin(&uri_str) else {
+            return;
+        };
+        let host = Url::parse(&uri_str)
+            .ok()
+            .and_then(|u| u.host_str().map(|h| h.to_string()))
+            .unwrap_or_else(|| origin.clone());
+
+        let raw_json = js_result
+            .js_value()
+            .map(|v| v.to_string())
+            .unwrap_or_default();
+        let Ok(msg) = serde_json::from_str::<serde_json::Value>(&raw_json) else {
+            return;
+        };
+        let msg_type = msg.get("type").and_then(|v| v.as_str()).unwrap_or("");
+        let store = crate::credentials::HybridCredentialsStore::new();
+
+        match msg_type {
+            "form_submit" => {
+                let username = msg
+                    .get("username")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .trim()
+                    .to_string();
+                let password = msg
+                    .get("password")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .to_string();
+                if username.is_empty() || password.is_empty() {
+                    return;
+                }
+                if store.has_exact_credential(&origin, &username, &password) {
+                    return;
+                }
+                let parent = wv_ref
+                    .toplevel()
+                    .and_then(|w| w.downcast::<gtk::Window>().ok());
+                let dialog = gtk::MessageDialog::new(
+                    parent.as_ref(),
+                    gtk::DialogFlags::MODAL | gtk::DialogFlags::DESTROY_WITH_PARENT,
+                    gtk::MessageType::Question,
+                    gtk::ButtonsType::None,
+                    &format!("Save password for {} on {}?", username, host),
+                );
+                dialog.add_button("Never", gtk::ResponseType::Reject);
+                dialog.add_button("Save", gtk::ResponseType::Accept);
+                dialog.set_default_response(gtk::ResponseType::Accept);
+                let resp = dialog.run();
+                unsafe {
+                    dialog.destroy();
+                }
+                if resp == gtk::ResponseType::Accept {
+                    let _ = store.save(&origin, &username, &password);
+                }
+            }
+            "login_form_detected" => {
+                let Ok(saved_list) = store.get_all_for_origin(&origin) else {
+                    return;
+                };
+                if saved_list.is_empty() {
+                    return;
+                }
+                let cred = if saved_list.len() == 1 {
+                    saved_list[0].clone()
+                } else {
+                    let parent = wv_ref
+                        .toplevel()
+                        .and_then(|w| w.downcast::<gtk::Window>().ok());
+                    let dialog = gtk::Dialog::new();
+                    dialog.set_decorated(false);
+                    if let Some(p) = parent.as_ref() {
+                        dialog.set_transient_for(Some(p));
+                    }
+                    dialog.set_modal(true);
+                    dialog.set_destroy_with_parent(true);
+                    dialog.set_default_size(280, -1);
+
+                    let provider = gtk::CssProvider::new();
+                    let _ = provider.load_from_data(
+                        b"dialog { background-color: #ffffff; border: 1px solid #cbd5e1; border-radius: 10px; }
+                          label.acc-title { color: #64748b; font-size: 12px; margin-bottom: 4px; }
+                          button.acc-btn { background: #f8fafc; color: #0f172a; border: 1px solid #e2e8f0; border-radius: 6px; padding: 8px 12px; }
+                          button.acc-btn:hover { background: #e2e8f0; }",
+                    );
+                    if let Some(screen) = gtk::prelude::WidgetExt::screen(&dialog) {
+                        gtk::StyleContext::add_provider_for_screen(
+                            &screen,
+                            &provider,
+                            gtk::STYLE_PROVIDER_PRIORITY_APPLICATION,
+                        );
+                    }
+
+                    let vbox = gtk::Box::new(gtk::Orientation::Vertical, 6);
+                    vbox.set_margin_top(12);
+                    vbox.set_margin_bottom(12);
+                    vbox.set_margin_start(12);
+                    vbox.set_margin_end(12);
+
+                    let title_lbl = gtk::Label::new(Some(&format!("Sign in to {}", host)));
+                    title_lbl.style_context().add_class("acc-title");
+                    title_lbl.set_halign(gtk::Align::Start);
+                    vbox.pack_start(&title_lbl, false, false, 0);
+
+                    for (idx, item) in saved_list.iter().enumerate() {
+                        let btn = gtk::Button::with_label(&item.username);
+                        btn.style_context().add_class("acc-btn");
+                        let dlg_ref = dialog.clone();
+                        btn.connect_clicked(move |_| {
+                            dlg_ref.response(gtk::ResponseType::Other(idx as u16));
+                        });
+                        vbox.pack_start(&btn, false, false, 0);
+                    }
+                    dialog.content_area().add(&vbox);
+                    dialog.show_all();
+                    let resp = dialog.run();
+                    unsafe {
+                        dialog.destroy();
+                    }
+                    match resp {
+                        gtk::ResponseType::Other(idx) if (idx as usize) < saved_list.len() => {
+                            saved_list[idx as usize].clone()
+                        }
+                        _ => return,
+                    }
+                };
+                let u_json = serde_json::to_string(&cred.username).unwrap_or_default();
+                let p_json = serde_json::to_string(&cred.password).unwrap_or_default();
+                let js = format!(
+                    r#"(function() {{
+                        const passEl = document.querySelector('input[type="password"]');
+                        if (!passEl) return;
+                        const form = passEl.form || document;
+                        const userEl = form.querySelector('input[type="email"], input[type="text"], input[name*="user" i], input[name*="mail" i], input[autocomplete="username"]');
+                        function setVal(el, val) {{
+                            const setter = Object.getOwnPropertyDescriptor(window.HTMLInputElement.prototype, 'value').set;
+                            setter.call(el, val);
+                            el.dispatchEvent(new Event('input', {{ bubbles: true }}));
+                            el.dispatchEvent(new Event('change', {{ bubbles: true }}));
+                        }}
+                        if (userEl && !userEl.value) setVal(userEl, {u});
+                        if (!passEl.value) setVal(passEl, {p});
+                    }})();"#,
+                    u = u_json,
+                    p = p_json
+                );
+                wv_ref.evaluate_javascript(
+                    &js,
+                    None,
+                    None,
+                    None::<&webkit2gtk::gio::Cancellable>,
+                    |_| (),
+                );
+            }
+            _ => {}
+        }
+    });
 }
 
 #[cfg(target_os = "linux")]
@@ -219,6 +837,62 @@ fn handle_pwa_key_press(win: &tauri::WebviewWindow, event: &gdk::EventKey) -> gl
         if let Ok(is_fullscreen) = win.is_fullscreen() {
             let _ = win.set_fullscreen(!is_fullscreen);
         }
+        return glib::Propagation::Stop;
+    }
+
+    // Ctrl + F - Find in page
+    if is_ctrl && !is_alt && matches(&[keys::f, keys::F], &[41]) {
+        let win_clone = win.clone();
+        let _ = win.with_webview(move |platform_webview| {
+            use gtk::prelude::*;
+            use webkit2gtk::{FindControllerExt, FindOptions, WebViewExt};
+            let wv = platform_webview.inner();
+            let Some(fc) = wv.find_controller() else {
+                return;
+            };
+            let parent = win_clone.gtk_window().ok();
+            let dialog = gtk::Dialog::with_buttons(
+                Some("Find in page"),
+                parent.as_ref(),
+                gtk::DialogFlags::DESTROY_WITH_PARENT,
+                &[
+                    ("Previous", gtk::ResponseType::Other(1)),
+                    ("Next", gtk::ResponseType::Other(2)),
+                    ("Close", gtk::ResponseType::Close),
+                ],
+            );
+            let entry = gtk::Entry::new();
+            entry.set_activates_default(true);
+            dialog.content_area().add(&entry);
+            dialog.set_default_response(gtk::ResponseType::Other(2));
+            dialog.show_all();
+
+            let fc_changed = fc.clone();
+            entry.connect_changed(move |e| {
+                let text = e.text();
+                if text.is_empty() {
+                    fc_changed.search_finish();
+                } else {
+                    fc_changed.search(
+                        &text,
+                        (FindOptions::CASE_INSENSITIVE | FindOptions::WRAP_AROUND).bits(),
+                        1000,
+                    );
+                }
+            });
+
+            let fc_resp = fc.clone();
+            dialog.connect_response(move |d, resp| match resp {
+                gtk::ResponseType::Other(1) => fc_resp.search_previous(),
+                gtk::ResponseType::Other(2) => fc_resp.search_next(),
+                _ => {
+                    fc_resp.search_finish();
+                    unsafe {
+                        d.destroy();
+                    }
+                }
+            });
+        });
         return glib::Propagation::Stop;
     }
 
