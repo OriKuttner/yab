@@ -2131,6 +2131,7 @@ pub fn open_tab(
                     &[],
                 );
                 ucm.add_script(&pwa_script);
+                crate::pwa::setup_clipboard_bridge(&ucm, None);
             }
 
             // Sync webpage favicon to both the Angular tab drawer and the OS window icon

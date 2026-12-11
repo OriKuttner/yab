@@ -96,7 +96,6 @@ pub fn run() {
 
             // If launched in PWA mode, ONLY open PWA window and skip main browser windows
             if let Some(url) = startup_pwa {
-                crate::mcp::start_mcp_server(app.handle().clone());
                 let _ = pwa::open_pwa_window(
                     app.handle(),
                     &url,

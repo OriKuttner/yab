@@ -69,6 +69,13 @@ pub fn open_pwa_window(
                 settings.set_enable_developer_extras(true);
             }
 
+            if let Some(ucm) = WebViewExt::user_content_manager(&wv) {
+                setup_clipboard_bridge(&ucm, Some(&wv));
+            }
+
+            setup_pwa_downloads(&wv);
+            setup_pwa_script_dialogs(&wv);
+
             // Route key press events directly from the webview to handle_pwa_key_press
             let win_for_pwa_keys = win.clone();
             wv.connect_key_press_event(move |_wv, event| {
@@ -736,4 +743,315 @@ pub async fn clear_pwa_storage(url: String) -> Result<(), String> {
     }
 
     Ok(())
+}
+
+#[cfg(target_os = "linux")]
+const CLIPBOARD_BRIDGE_SCRIPT: &str = r#"
+(function() {
+    if (!navigator.clipboard || !navigator.clipboard.write) return;
+    const origWrite = navigator.clipboard.write.bind(navigator.clipboard);
+    navigator.clipboard.write = async function(items) {
+        try {
+            return await origWrite(items);
+        } catch (err) {
+            if (Array.isArray(items) && items.length > 0 && window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.vectorClipboard) {
+                for (const item of items) {
+                    const imgType = (item.types || []).find(t => t.startsWith('image/'));
+                    if (imgType) {
+                        const blob = await item.getType(imgType);
+                        const b64 = await new Promise((resolve, reject) => {
+                            const reader = new FileReader();
+                            reader.onloadend = () => {
+                                const res = reader.result || '';
+                                const idx = res.indexOf(',');
+                                resolve(idx >= 0 ? res.slice(idx + 1) : res);
+                            };
+                            reader.onerror = reject;
+                            reader.readAsDataURL(blob);
+                        });
+                        window.webkit.messageHandlers.vectorClipboard.postMessage(JSON.stringify({
+                            action: 'copyImage',
+                            mimeType: imgType,
+                            data: b64
+                        }));
+                        return;
+                    }
+                }
+            }
+            throw err;
+        }
+    };
+})();
+
+(function() {
+    function handleBlobDownload(a) {
+        if (!a || !a.hasAttribute('download')) return false;
+        const href = a.getAttribute('href') || a.href || '';
+        if (!href.startsWith('blob:') && !href.startsWith('data:')) return false;
+        if (!window.webkit || !window.webkit.messageHandlers || !window.webkit.messageHandlers.vectorClipboard) return false;
+
+        const filename = a.getAttribute('download') || 'download';
+        fetch(href)
+            .then(r => r.blob())
+            .then(blob => new Promise((resolve, reject) => {
+                const reader = new FileReader();
+                reader.onloadend = () => {
+                    const res = reader.result || '';
+                    const idx = res.indexOf(',');
+                    resolve(idx >= 0 ? res.slice(idx + 1) : res);
+                };
+                reader.onerror = reject;
+                reader.readAsDataURL(blob);
+            }))
+            .then(b64 => {
+                window.webkit.messageHandlers.vectorClipboard.postMessage(JSON.stringify({
+                    action: 'saveFile',
+                    filename: filename,
+                    data: b64
+                }));
+            })
+            .catch(err => console.error('[YAB Download Bridge] Failed:', err));
+        return true;
+    }
+
+    const origClick = HTMLAnchorElement.prototype.click;
+    HTMLAnchorElement.prototype.click = function() {
+        if (handleBlobDownload(this)) return;
+        return origClick.apply(this, arguments);
+    };
+
+    document.addEventListener('click', function(e) {
+        const a = e.target && e.target.closest ? e.target.closest('a[download]') : null;
+        if (a && handleBlobDownload(a)) {
+            e.preventDefault();
+            e.stopPropagation();
+        }
+    }, true);
+})();
+"#;
+
+#[cfg(target_os = "linux")]
+pub fn setup_clipboard_bridge(
+    ucm: &webkit2gtk::UserContentManager,
+    wv: Option<&webkit2gtk::WebView>,
+) {
+    use gdk::gdk_pixbuf::prelude::PixbufLoaderExt;
+    use gtk::prelude::*;
+    use webkit2gtk::{
+        UserContentInjectedFrames, UserContentManagerExt, UserScript, UserScriptInjectionTime,
+        WebViewExt,
+    };
+
+    let wv_opt = wv.cloned();
+    ucm.register_script_message_handler("vectorClipboard");
+    ucm.connect_script_message_received(Some("vectorClipboard"), move |_manager, js_result| {
+        let raw = js_result
+            .js_value()
+            .map(|v| v.to_string())
+            .unwrap_or_default();
+        if let Ok(val) = serde_json::from_str::<serde_json::Value>(&raw) {
+            let action = val.get("action").and_then(|a| a.as_str()).unwrap_or("");
+            if action == "copyImage" {
+                if let Some(b64) = val.get("data").and_then(|d| d.as_str()) {
+                    let bytes = glib::base64_decode(b64);
+                    let loader = gdk::gdk_pixbuf::PixbufLoader::new();
+                    if loader.write(&bytes).is_ok() && loader.close().is_ok() {
+                        if let Some(pixbuf) = loader.pixbuf() {
+                            let clipboard = gtk::Clipboard::get(&gdk::SELECTION_CLIPBOARD);
+                            clipboard.set_image(&pixbuf);
+                        }
+                    }
+                }
+            } else if action == "saveFile" {
+                if let Some(b64) = val.get("data").and_then(|d| d.as_str()) {
+                    let bytes = glib::base64_decode(b64);
+                    let suggested = val
+                        .get("filename")
+                        .and_then(|f| f.as_str())
+                        .filter(|s| !s.is_empty())
+                        .unwrap_or("download.png");
+
+                    let home = std::env::var("HOME").unwrap_or_else(|_| "/tmp".to_string());
+                    let downloads_dir = std::path::PathBuf::from(home).join("Downloads");
+
+                    let dialog = gtk::FileChooserDialog::with_buttons(
+                        Some("Save File"),
+                        gtk::Window::NONE,
+                        gtk::FileChooserAction::Save,
+                        &[
+                            ("Cancel", gtk::ResponseType::Cancel),
+                            ("Save", gtk::ResponseType::Accept),
+                        ],
+                    );
+                    let _ = dialog.set_current_folder(&downloads_dir);
+                    dialog.set_current_name(suggested);
+                    dialog.set_do_overwrite_confirmation(true);
+
+                    let resp = dialog.run();
+                    let chosen = if resp == gtk::ResponseType::Accept {
+                        dialog.filename()
+                    } else {
+                        None
+                    };
+                    unsafe {
+                        dialog.destroy();
+                    }
+
+                    if let Some(path) = chosen {
+                        if let Err(err) = std::fs::write(&path, &bytes) {
+                            eprintln!("[YAB Download Bridge] Failed to write file: {}", err);
+                        } else if let Some(ref webview) = wv_opt {
+                            let filename = path
+                                .file_name()
+                                .and_then(|n| n.to_str())
+                                .unwrap_or("file")
+                                .to_string();
+                            let msg = format!("Downloaded: {}", filename).replace('\'', "\\'");
+                            let js = format!(
+                                "(()=>{{let t=document.createElement('div');t.textContent='{}';t.style.cssText='position:fixed;bottom:24px;left:50%;transform:translateX(-50%);background:#1f2937;color:#fff;padding:10px 20px;border-radius:8px;font-family:sans-serif;font-size:14px;box-shadow:0 4px 12px rgba(0,0,0,0.3);z-index:2147483647;pointer-events:none;transition:opacity 0.3s;';document.body.appendChild(t);setTimeout(()=>{{t.style.opacity='0';setTimeout(()=>t.remove(),300);}},2500);}})();",
+                                msg
+                            );
+                            webview.evaluate_javascript(&js, None, None, None::<&webkit2gtk::gio::Cancellable>, |_| {});
+                        }
+                    }
+                }
+            }
+        }
+    });
+
+    let script = UserScript::new(
+        CLIPBOARD_BRIDGE_SCRIPT,
+        UserContentInjectedFrames::AllFrames,
+        UserScriptInjectionTime::Start,
+        &[],
+        &[],
+    );
+    ucm.add_script(&script);
+}
+
+#[cfg(target_os = "linux")]
+fn setup_pwa_downloads(wv: &webkit2gtk::WebView) {
+    use gtk::prelude::*;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use webkit2gtk::{DownloadExt, WebContextExt, WebViewExt};
+
+    static CONNECTED: AtomicBool = AtomicBool::new(false);
+    if CONNECTED.swap(true, Ordering::SeqCst) {
+        return;
+    }
+
+    if let Some(ctx) = wv.context() {
+        ctx.connect_download_started(move |_ctx, download| {
+            use webkit2gtk::URIRequestExt;
+
+            let download_url = download
+                .request()
+                .and_then(|r| r.uri())
+                .map(|u| u.to_string())
+                .unwrap_or_default();
+
+            let suggested = download_url
+                .split('?')
+                .next()
+                .and_then(|p| p.rsplit('/').next())
+                .filter(|s| !s.is_empty() && !s.starts_with("blob:") && !s.starts_with("data:"))
+                .unwrap_or("download.png")
+                .to_string();
+
+            let home = std::env::var("HOME").unwrap_or_else(|_| "/tmp".to_string());
+            let downloads_dir = std::path::PathBuf::from(home).join("Downloads");
+
+            let dialog = gtk::FileChooserDialog::with_buttons(
+                Some("Save File"),
+                gtk::Window::NONE,
+                gtk::FileChooserAction::Save,
+                &[
+                    ("Cancel", gtk::ResponseType::Cancel),
+                    ("Save", gtk::ResponseType::Accept),
+                ],
+            );
+            let _ = dialog.set_current_folder(&downloads_dir);
+            dialog.set_current_name(&suggested);
+            dialog.set_do_overwrite_confirmation(true);
+            let resp = dialog.run();
+            let chosen = if resp == gtk::ResponseType::Accept {
+                dialog.filename()
+            } else {
+                None
+            };
+            unsafe {
+                dialog.destroy();
+            }
+
+            // Always silence WebKitGTK's own download; we handle the actual download in Rust
+            download.set_destination("file:///dev/null");
+
+            if let Some(path) = chosen {
+                if !download_url.is_empty() {
+                    tauri::async_runtime::spawn(async move {
+                        let result: Result<(), String> = async {
+                            let resp = reqwest::Client::new()
+                                .get(&download_url)
+                                .send()
+                                .await
+                                .map_err(|e| e.to_string())?;
+                            if !resp.status().is_success() {
+                                return Err(format!("HTTP {}", resp.status()));
+                            }
+                            let bytes = resp.bytes().await.map_err(|e| e.to_string())?;
+                            std::fs::write(&path, &bytes).map_err(|e| e.to_string())?;
+                            Ok(())
+                        }
+                        .await;
+
+                        if let Err(err) = result {
+                            eprintln!("[PWA Download] Failed: {}", err);
+                        }
+                    });
+                }
+            }
+        });
+    }
+}
+
+#[cfg(target_os = "linux")]
+fn setup_pwa_script_dialogs(wv: &webkit2gtk::WebView) {
+    use gtk::prelude::*;
+    use webkit2gtk::{ScriptDialogType, WebViewExt};
+
+    wv.connect_script_dialog(move |_wv, dialog| {
+        let msg = dialog.message().map(|s| s.to_string()).unwrap_or_default();
+        match dialog.dialog_type() {
+            ScriptDialogType::Alert => {
+                let md = gtk::MessageDialog::new(
+                    gtk::Window::NONE,
+                    gtk::DialogFlags::MODAL,
+                    gtk::MessageType::Info,
+                    gtk::ButtonsType::Ok,
+                    &msg,
+                );
+                md.run();
+                unsafe {
+                    md.destroy();
+                }
+                true
+            }
+            ScriptDialogType::Confirm | ScriptDialogType::BeforeUnloadConfirm => {
+                let md = gtk::MessageDialog::new(
+                    gtk::Window::NONE,
+                    gtk::DialogFlags::MODAL,
+                    gtk::MessageType::Question,
+                    gtk::ButtonsType::OkCancel,
+                    &msg,
+                );
+                let resp = md.run();
+                unsafe {
+                    md.destroy();
+                }
+                dialog.confirm_set_confirmed(resp == gtk::ResponseType::Ok);
+                true
+            }
+            _ => false,
+        }
+    });
 }
