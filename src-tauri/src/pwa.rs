@@ -381,6 +381,16 @@ fn setup_pwa_context_menu(wv: &webkit2gtk::WebView, app: &AppHandle) {
             }
         }
 
+        let version = app_for_ctx.package_info().version.to_string();
+        let version_action = webkit2gtk::gio::SimpleAction::new("about-vector-version", None);
+        version_action.set_enabled(false);
+        context_menu.append(&ContextMenuItem::new_separator());
+        context_menu.append(&ContextMenuItem::from_gaction(
+            &version_action,
+            &format!("Vector browser v{}", version),
+            None,
+        ));
+
         false
     });
 }
@@ -1455,6 +1465,41 @@ const CLIPBOARD_BRIDGE_SCRIPT: &str = r#"
             throw err;
         }
     };
+    document.addEventListener('paste', function(e) {
+        if (e.__yabSynthetic) return;
+        const items = e.clipboardData && e.clipboardData.items ? Array.from(e.clipboardData.items) : [];
+        const hasFile = items.some(i => i.kind === 'file') || (e.clipboardData && e.clipboardData.files && e.clipboardData.files.length > 0);
+        if (hasFile) return;
+        const hasText = e.clipboardData && e.clipboardData.getData('text/plain');
+        if (hasText) return;
+        if (!window.webkit || !window.webkit.messageHandlers || !window.webkit.messageHandlers.vectorClipboard) return;
+
+        const target = document.activeElement || document.body;
+        window.__yabOnPastedImage = function(b64) {
+            if (!b64) return;
+            try {
+                const bin = atob(b64);
+                const bytes = new Uint8Array(bin.length);
+                for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+                const file = new File([bytes], 'pasted_image.png', { type: 'image/png' });
+                const dt = new DataTransfer();
+                dt.items.add(file);
+                const evt = new ClipboardEvent('paste', {
+                    bubbles: true,
+                    cancelable: true,
+                    clipboardData: dt
+                });
+                evt.__yabSynthetic = true;
+                target.dispatchEvent(evt);
+            } catch (err) {
+                console.error('[YAB Clipboard Bridge] Failed to dispatch pasted image:', err);
+            }
+        };
+
+        window.webkit.messageHandlers.vectorClipboard.postMessage(JSON.stringify({
+            action: 'pasteImage'
+        }));
+    }, true);
 })();
 
 (function() {
@@ -1533,6 +1578,20 @@ pub fn setup_clipboard_bridge(
                         if let Some(pixbuf) = loader.pixbuf() {
                             let clipboard = gtk::Clipboard::get(&gdk::SELECTION_CLIPBOARD);
                             clipboard.set_image(&pixbuf);
+                        }
+                    }
+                }
+            } else if action == "pasteImage" {
+                if let Some(ref wv) = wv_opt {
+                    let clipboard = gtk::Clipboard::get(&gdk::SELECTION_CLIPBOARD);
+                    if let Some(pixbuf) = clipboard.wait_for_image() {
+                        if let Ok(bytes) = pixbuf.save_to_bufferv("png", &[]) {
+                            let b64 = glib::base64_encode(&bytes);
+                            let js = format!(
+                                "window.__yabOnPastedImage && window.__yabOnPastedImage('{}');",
+                                b64
+                            );
+                            wv.run_javascript(&js, gtk::gio::Cancellable::NONE, |_| {});
                         }
                     }
                 }
