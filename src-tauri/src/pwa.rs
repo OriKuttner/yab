@@ -1591,7 +1591,7 @@ pub fn setup_clipboard_bridge(
                                 "window.__yabOnPastedImage && window.__yabOnPastedImage('{}');",
                                 b64
                             );
-                            wv.run_javascript(&js, gtk::gio::Cancellable::NONE, |_| {});
+                            wv.evaluate_javascript(&js, None, None, gtk::gio::Cancellable::NONE, |_| {});
                         }
                     }
                 }
