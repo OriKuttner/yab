@@ -322,6 +322,16 @@ pub(crate) fn setup_new_window_policy(
         decision.ignore();
         true
     });
+
+    wv.connect_create(move |_webview, nav_action| {
+        if let Some(uri) = nav_action.request().and_then(|req| req.uri()) {
+            let url_str = uri.to_string();
+            if !url_str.is_empty() {
+                let _ = std::process::Command::new("xdg-open").arg(&url_str).spawn();
+            }
+        }
+        None
+    });
 }
 
 #[cfg(target_os = "linux")]
