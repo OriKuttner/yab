@@ -19,13 +19,28 @@ fn greet(name: &str) -> String {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    let cli_args: Vec<String> = std::env::args().collect();
+    if cli_args.iter().any(|a| a == "--help" || a == "-h") {
+        println!(
+            "yab - Yet Another Browser\n\n\
+             Usage: yab [OPTIONS]\n\n\
+             Options:\n  \
+               --pwa <URL>          Open URL in PWA mode (skips main browser windows)\n  \
+               --title <TITLE>      Set custom window title for PWA mode\n  \
+               --dynamic-title      Allow page title changes when --title is set\n  \
+               --profile <PROFILE>  Set profile name for PWA mode\n  \
+               -h, --help           Show this help message and exit"
+        );
+        return;
+    }
+
     tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, argv, _cwd| {
             // Check if invoked with --pwa
             let mut pwa_url = None;
             let mut custom_title = None;
+            let mut dynamic_title = false;
             let mut profile = None;
-
             let mut i = 0;
             while i < argv.len() {
                 let arg = &argv[i];
@@ -39,6 +54,8 @@ pub fn run() {
                 } else if arg == "--title" && i + 1 < argv.len() {
                     i += 1;
                     custom_title = Some(argv[i].clone());
+                } else if arg == "--dynamic-title" {
+                    dynamic_title = true;
                 } else if let Some(p) = arg.strip_prefix("--profile=") {
                     profile = Some(p.to_string());
                 } else if arg == "--profile" && i + 1 < argv.len() {
@@ -49,7 +66,7 @@ pub fn run() {
             }
 
             if let Some(url) = pwa_url {
-                let _ = pwa::open_pwa_window(app, &url, custom_title.as_deref(), profile.as_deref());
+                let _ = pwa::open_pwa_window(app, &url, custom_title.as_deref(), dynamic_title, profile.as_deref());
             } else {
                 if let Some(main_window) = app.get_window("main") {
                     let _ = main_window.unminimize();
@@ -70,6 +87,7 @@ pub fn run() {
             let args: Vec<String> = std::env::args().collect();
             let mut startup_pwa = None;
             let mut startup_title = None;
+            let mut startup_dynamic_title = false;
             let mut startup_profile = None;
 
             let mut i = 0;
@@ -85,6 +103,8 @@ pub fn run() {
                 } else if arg == "--title" && i + 1 < args.len() {
                     i += 1;
                     startup_title = Some(args[i].clone());
+                } else if arg == "--dynamic-title" {
+                    startup_dynamic_title = true;
                 } else if let Some(p) = arg.strip_prefix("--profile=") {
                     startup_profile = Some(p.to_string());
                 } else if arg == "--profile" && i + 1 < args.len() {
@@ -100,6 +120,7 @@ pub fn run() {
                     app.handle(),
                     &url,
                     startup_title.as_deref(),
+                    startup_dynamic_title,
                     startup_profile.as_deref(),
                 );
                 // Start native MCP server on port 3567

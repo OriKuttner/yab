@@ -1132,7 +1132,7 @@ fn percent_encode_query(input: &str) -> String {
 }
 
 #[cfg(target_os = "linux")]
-fn build_error_page_html(failing_uri: &str, raw_error: &str) -> String {
+pub(crate) fn build_error_page_html(failing_uri: &str, raw_error: &str, is_pwa: bool) -> String {
     let host = Url::parse(failing_uri)
         .ok()
         .and_then(|u| u.host_str().map(|h| h.to_string()))
@@ -1183,6 +1183,11 @@ fn build_error_page_html(failing_uri: &str, raw_error: &str) -> String {
     };
 
     let safe_host = escape_html(&host);
+    let hint_html = if is_pwa {
+        r#"<p class="hint">Press <kbd>Ctrl</kbd> + <kbd>R</kbd> or <kbd>F5</kbd> to reload.</p>"#
+    } else {
+        r#"<p class="hint">Press <kbd>Ctrl</kbd> + <kbd>L</kbd> to edit the web address.</p>"#
+    };
     let safe_uri = escape_html(failing_uri);
     let safe_raw_err = escape_html(raw_error);
     let search_url = format!(
@@ -1357,7 +1362,7 @@ fn build_error_page_html(failing_uri: &str, raw_error: &str) -> String {
       <a class="btn btn-primary" href="{safe_uri}">Try Again</a>
       <a class="btn btn-secondary" href="{search_url}">Search on DuckDuckGo</a>
     </div>
-    <p class="hint">Press <kbd>Ctrl</kbd> + <kbd>L</kbd> to edit the web address.</p>
+    {hint_html}
     <details>
       <summary>Technical details</summary>
       <div class="details-body">{safe_raw_err}</div>
@@ -1366,6 +1371,7 @@ fn build_error_page_html(failing_uri: &str, raw_error: &str) -> String {
 </body>
 </html>"#,
         safe_host = safe_host,
+        hint_html = hint_html,
         heading = heading,
         subtitle = subtitle,
         tip = tip,
@@ -2113,7 +2119,7 @@ pub fn open_tab(
                                 let target_url = url.to_string();
                                 let app_name = name.to_string();
                                 tauri::async_runtime::spawn(async move {
-                                    let _ = crate::pwa::open_pwa_window(&app, &target_url, Some(&app_name), None);
+                                    let _ = crate::pwa::open_pwa_window(&app, &target_url, Some(&app_name), false, None);
                                 });
                             }
                         } else {
@@ -2557,7 +2563,7 @@ pub fn open_tab(
                     return false;
                 }
 
-                let html = build_error_page_html(failing_uri, &raw_err);
+                let html = build_error_page_html(failing_uri, &raw_err, false);
                 webview.load_alternate_html(&html, failing_uri, None);
                 true
             });

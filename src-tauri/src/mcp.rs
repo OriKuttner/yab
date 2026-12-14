@@ -261,6 +261,17 @@ pub async fn process_rpc_message(state: &McpState, msg: Value) -> Option<Value> 
                                 },
                                 "required": ["tab_id", "action"]
                             }
+                        },
+                        {
+                            "name": "browser_get_window_title",
+                            "description": "Get the current title of a PWA window by profile name",
+                            "inputSchema": {
+                                "type": "object",
+                                "properties": {
+                                    "profile": { "type": "string", "description": "Profile name of the PWA window" }
+                                },
+                                "required": ["profile"]
+                            }
                         }
                     ]
                 }
@@ -328,6 +339,33 @@ async fn handle_tool_call(
     let app = state.app_handle.as_ref().ok_or("Application handle not initialized")?;
 
     match tool_name {
+        "browser_get_window_title" => {
+            let args = arguments.ok_or("Missing arguments object")?;
+            let profile = args
+                .get("profile")
+                .and_then(|p| p.as_str())
+                .ok_or("Missing required parameter: profile")?
+                .to_string();
+
+            let (tx, rx) = std::sync::mpsc::channel();
+            let app_clone = app.clone();
+            let profile_clone = profile.clone();
+
+            let res = app.run_on_main_thread(move || {
+                let title = crate::pwa::get_window_title_by_profile(&app_clone, &profile_clone);
+                let _ = tx.send(title);
+            });
+
+            if let Err(e) = res {
+                return Err(format!("Failed to dispatch get_window_title to main thread: {}", e));
+            }
+
+            match rx.recv_timeout(std::time::Duration::from_secs(5)) {
+                Ok(Some(title)) => Ok(title),
+                Ok(None) => Err(format!("No open window found for profile: {}", profile)),
+                Err(e) => Err(format!("Timed out waiting for window title: {}", e)),
+            }
+        }
         "browser_open_tab" => {
             let args = arguments.ok_or("Missing arguments object")?;
             let url = args.get("url").and_then(|u| u.as_str()).ok_or("Missing required parameter: url")?.to_string();

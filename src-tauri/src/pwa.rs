@@ -3,17 +3,35 @@ use std::path::PathBuf;
 use tauri::{AppHandle, Manager, WebviewUrl, WebviewWindowBuilder};
 use url::Url;
 
+static PWA_PROFILES: std::sync::OnceLock<std::sync::Mutex<std::collections::HashMap<String, String>>> =
+    std::sync::OnceLock::new();
+
+pub fn get_window_title_by_profile(app: &AppHandle, profile: &str) -> Option<String> {
+    let map = PWA_PROFILES.get()?.lock().ok()?;
+    let label = map.get(profile)?;
+    let win = app.get_webview_window(label)?;
+    win.title().ok()
+}
+
 /// Opens a standalone PWA window without browser chrome / overlay.
 pub fn open_pwa_window(
     app: &AppHandle,
     target_url: &str,
     title: Option<&str>,
-    _profile: Option<&str>,
+    dynamic_title: bool,
+    profile: Option<&str>,
 ) -> Result<(), String> {
     use std::hash::{Hash, Hasher};
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
     target_url.hash(&mut hasher);
     let window_label = format!("pwa-{:x}", hasher.finish());
+
+    if let Some(p) = profile {
+        let map = PWA_PROFILES.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()));
+        if let Ok(mut guard) = map.lock() {
+            guard.insert(p.to_string(), window_label.clone());
+        }
+    }
 
     // If a PWA window for this URL is already open, bring it to focus instead of opening a duplicate
     if let Some(existing_win) = app.get_webview_window(&window_label) {
@@ -43,7 +61,7 @@ pub fn open_pwa_window(
         builder = builder.position(x as f64, y as f64);
     }
 
-    if let Some(prof) = _profile {
+    if let Some(prof) = profile {
         let p_path = if prof.starts_with('/') {
             std::path::PathBuf::from(prof)
         } else {
@@ -97,6 +115,23 @@ pub fn open_pwa_window(
                 settings.set_enable_media_stream(true);
             }
 
+            wv.connect_load_failed(move |webview, _load_event, failing_uri, error| {
+                let raw_err = error.message().to_string();
+                let err_lower = raw_err.to_lowercase();
+
+                if err_lower.contains("cancelled")
+                    || err_lower.contains("interrupted by policy change")
+                    || err_lower.contains("frame load interrupted")
+                    || err_lower.contains("plugin will handle load")
+                {
+                    return false;
+                }
+
+                let html = crate::tabs::build_error_page_html(failing_uri, &raw_err, true);
+                webview.load_alternate_html(&html, failing_uri, None);
+                true
+            });
+
             if let Some(ucm) = WebViewExt::user_content_manager(&wv) {
                 setup_pwa_standalone_spoof(&ucm);
                 setup_clipboard_bridge(&ucm, Some(&wv));
@@ -136,7 +171,7 @@ pub fn open_pwa_window(
                 handle_pwa_key_press(&win_for_pwa_keys, event)
             });
 
-            if !has_explicit_title {
+            if !has_explicit_title || dynamic_title {
                 let win_clone = win.clone();
                 wv.connect_title_notify(move |v| {
                     if let Some(t) = v.title() {
@@ -760,6 +795,46 @@ fn handle_pwa_key_press(win: &tauri::WebviewWindow, event: &gdk::EventKey) -> gl
             || base_keyval.map_or(false, |bk| vals.contains(&bk))
             || hw_codes.contains(&hw)
     };
+
+    // F2 - Rename window title
+    if !is_ctrl && !is_alt && !is_shift && keyval == keys::F2 {
+        use gtk::prelude::*;
+        let parent = win.gtk_window().ok();
+        let dialog = gtk::Dialog::with_buttons(
+            Some("Rename Window"),
+            parent.as_ref(),
+            gtk::DialogFlags::DESTROY_WITH_PARENT | gtk::DialogFlags::MODAL,
+            &[
+                ("Cancel", gtk::ResponseType::Cancel),
+                ("OK", gtk::ResponseType::Ok),
+            ],
+        );
+        let entry = gtk::Entry::new();
+        entry.set_margin_start(12);
+        entry.set_margin_end(12);
+        entry.set_margin_top(10);
+        entry.set_margin_bottom(10);
+        if let Ok(current_title) = win.title() {
+            entry.set_text(&current_title);
+        }
+        entry.set_activates_default(true);
+        dialog.content_area().add(&entry);
+        dialog.set_default_size(320, -1);
+        dialog.set_default_response(gtk::ResponseType::Ok);
+        dialog.show_all();
+
+        let win_clone = win.clone();
+        dialog.connect_response(move |d, resp| {
+            if resp == gtk::ResponseType::Ok {
+                let new_title = entry.text();
+                if !new_title.is_empty() {
+                    let _ = win_clone.set_title(&new_title);
+                }
+            }
+            d.close();
+        });
+        return glib::Propagation::Stop;
+    }
 
     // F5 / Ctrl+R - Reload
     if (!is_ctrl && !is_alt && keyval == keys::F5)
@@ -1506,6 +1581,8 @@ const CLIPBOARD_BRIDGE_SCRIPT: &str = r#"
             }
         };
 
+        e.preventDefault();
+        e.stopImmediatePropagation();
         window.webkit.messageHandlers.vectorClipboard.postMessage(JSON.stringify({
             action: 'pasteImage'
         }));
