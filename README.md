@@ -173,6 +173,39 @@ If you are interested in contributing, feel free to fork the repository, open is
 
 ---
 
+## MCP HTTP API (`curl`)
+
+`yab` exposes its MCP server on `http://127.0.0.1:3567`.
+
+- **Print built-in MCP help:**
+  ```bash
+  curl http://127.0.0.1:3567/mcp
+  # or from the CLI:
+  yab --help
+  ```
+- **List available tools (`tools/list`):**
+  ```bash
+  curl -X POST http://127.0.0.1:3567/mcp \
+    -H "Content-Type: application/json" \
+    -d '{"jsonrpc":"2.0","id":1,"method":"tools/list","params":{}}'
+  ```
+- **Call a tool (`tools/call`):**
+  ```bash
+  curl -X POST http://127.0.0.1:3567/mcp \
+    -H "Content-Type: application/json" \
+    -d '{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"browser_open_tab","arguments":{"url":"https://example.com"}}}'
+  ```
+- **Listen to real-time events (`GET /events` via SSE):**
+  ```bash
+  curl -N http://127.0.0.1:3567/events
+  ```
+  Emitted SSE events:
+  - `window_opened`: `{"profile": "...", "title": "...", "url": "..."}`
+  - `window_closed`: `{"profile": "..."}`
+  - `title_changed`: `{"profile": "...", "title": "..."}`
+
+---
+
 ## License
 
 This project is licensed under the **GNU General Public License v3.0 (GPL-3.0)** — see the [LICENSE](LICENSE) file for details.

@@ -47,7 +47,9 @@ pub fn create_app(state: McpState) -> Router {
 
     Router::new()
         .route("/sse", get(handle_sse))
+        .route("/events", get(handle_events))
         .route("/message", post(handle_message))
+        .route("/mcp", get(handle_mcp_help).post(handle_mcp))
         .route("/internal/content", post(handle_internal_content))
         .layer(cors)
         .with_state(state)
@@ -169,6 +171,79 @@ async fn handle_message(
     StatusCode::ACCEPTED.into_response()
 }
 
+pub const MCP_HELP_TEXT: &str = "\
+MCP Server (http://127.0.0.1:3567):
+  GET  /mcp      Show this help text
+  POST /mcp      Direct JSON-RPC endpoint (no SSE session required)
+  GET  /events   SSE event stream (real-time push notifications)
+  GET  /sse      SSE transport stream
+  POST /message  SSE transport message endpoint (?sessionId=...)
+
+Events (GET /events):
+  window_opened  {\"profile\": \"...\", \"title\": \"...\", \"url\": \"...\"}
+  window_closed  {\"profile\": \"...\"}
+  title_changed  {\"profile\": \"...\", \"title\": \"...\"}
+
+Examples:
+  # Listen to real-time events:
+  curl -N http://127.0.0.1:3567/events
+
+  # List available tools:
+  curl -X POST http://127.0.0.1:3567/mcp \\
+    -H \"Content-Type: application/json\" \\
+    -d '{\"jsonrpc\":\"2.0\",\"id\":1,\"method\":\"tools/list\",\"params\":{}}'
+
+  # Call a tool (e.g. browser_open_tab):
+  curl -X POST http://127.0.0.1:3567/mcp \\
+    -H \"Content-Type: application/json\" \\
+    -d '{\"jsonrpc\":\"2.0\",\"id\":2,\"method\":\"tools/call\",\"params\":{\"name\":\"browser_open_tab\",\"arguments\":{\"url\":\"https://example.com\"}}}'
+";
+
+static EVENT_TX: std::sync::OnceLock<tokio::sync::broadcast::Sender<(String, String)>> =
+    std::sync::OnceLock::new();
+
+fn event_sender() -> &'static tokio::sync::broadcast::Sender<(String, String)> {
+    EVENT_TX.get_or_init(|| {
+        let (tx, _) = tokio::sync::broadcast::channel(128);
+        tx
+    })
+}
+
+pub fn emit_event(event_type: &str, payload: Value) {
+    let _ = event_sender().send((event_type.to_string(), payload.to_string()));
+}
+
+async fn handle_events() -> Sse<impl Stream<Item = Result<Event, Infallible>>> {
+    let mut rx_broadcast = event_sender().subscribe();
+    let (tx, rx) = tokio::sync::mpsc::channel::<Result<Event, Infallible>>(64);
+
+    tokio::spawn(async move {
+        while let Ok((event_type, data)) = rx_broadcast.recv().await {
+            let event = Event::default().event(event_type).data(data);
+            if tx.send(Ok(event)).await.is_err() {
+                break;
+            }
+        }
+    });
+
+    Sse::new(ReceiverStream::new(rx)).keep_alive(KeepAlive::default())
+}
+
+async fn handle_mcp_help() -> &'static str {
+    MCP_HELP_TEXT
+}
+
+/// Direct HTTP JSON-RPC endpoint (no SSE session required).
+async fn handle_mcp(
+    State(state): State<McpState>,
+    Json(payload): Json<Value>,
+) -> impl IntoResponse {
+    match process_rpc_message(&state, payload).await {
+        Some(resp) => (StatusCode::OK, Json(resp)).into_response(),
+        None => StatusCode::NO_CONTENT.into_response(),
+    }
+}
+
 pub async fn process_rpc_message(state: &McpState, msg: Value) -> Option<Value> {
     let id = msg.get("id").cloned();
     let method = match msg.get("method").and_then(|m| m.as_str()) {
@@ -272,6 +347,14 @@ pub async fn process_rpc_message(state: &McpState, msg: Value) -> Option<Value> 
                                 },
                                 "required": ["profile"]
                             }
+                        },
+                        {
+                            "name": "list_open_windows",
+                            "description": "List all open PWA windows with their profile name and title",
+                            "inputSchema": {
+                                "type": "object",
+                                "properties": {}
+                            }
                         }
                     ]
                 }
@@ -364,6 +447,27 @@ async fn handle_tool_call(
                 Ok(Some(title)) => Ok(title),
                 Ok(None) => Err(format!("No open window found for profile: {}", profile)),
                 Err(e) => Err(format!("Timed out waiting for window title: {}", e)),
+            }
+        }
+        "list_open_windows" => {
+            let (tx, rx) = std::sync::mpsc::channel();
+            let app_clone = app.clone();
+
+            let res = app.run_on_main_thread(move || {
+                let windows: Vec<Value> = crate::pwa::list_open_windows(&app_clone)
+                    .into_iter()
+                    .map(|(profile, title)| json!({ "profile": profile, "title": title }))
+                    .collect();
+                let _ = tx.send(windows);
+            });
+
+            if let Err(e) = res {
+                return Err(format!("Failed to dispatch list_open_windows to main thread: {}", e));
+            }
+
+            match rx.recv_timeout(std::time::Duration::from_secs(5)) {
+                Ok(windows) => Ok(json!(windows).to_string()),
+                Err(e) => Err(format!("Timed out waiting for open windows: {}", e)),
             }
         }
         "browser_open_tab" => {

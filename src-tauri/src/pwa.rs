@@ -13,6 +13,22 @@ pub fn get_window_title_by_profile(app: &AppHandle, profile: &str) -> Option<Str
     win.title().ok()
 }
 
+pub fn list_open_windows(app: &AppHandle) -> Vec<(String, String)> {
+    let Some(lock) = PWA_PROFILES.get() else {
+        return Vec::new();
+    };
+    let Ok(map) = lock.lock() else {
+        return Vec::new();
+    };
+    map.iter()
+        .filter_map(|(profile, label)| {
+            let win = app.get_webview_window(label)?;
+            let title = win.title().ok()?;
+            Some((profile.clone(), title))
+        })
+        .collect()
+}
+
 /// Opens a standalone PWA window without browser chrome / overlay.
 pub fn open_pwa_window(
     app: &AppHandle,
@@ -24,6 +40,7 @@ pub fn open_pwa_window(
     use std::hash::{Hash, Hasher};
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
     target_url.hash(&mut hasher);
+    profile.hash(&mut hasher);
     let window_label = format!("pwa-{:x}", hasher.finish());
 
     if let Some(p) = profile {
@@ -105,6 +122,7 @@ pub fn open_pwa_window(
             .ok()
             .and_then(|u| u.host_str().map(|h| h.to_string()));
         let has_explicit_title = title.is_some();
+        let profile_for_title = profile.map(|s| s.to_string());
         let _ = window.with_webview(move |platform_webview| {
             let wv = platform_webview.inner();
 
@@ -177,12 +195,40 @@ pub fn open_pwa_window(
                     if let Some(t) = v.title() {
                         if !t.is_empty() {
                             let _ = win_clone.set_title(&t);
+                            crate::mcp::emit_event(
+                                "title_changed",
+                                serde_json::json!({
+                                    "profile": profile_for_title,
+                                    "title": t.as_str(),
+                                }),
+                            );
                         }
                     }
                 });
             }
         });
     }
+
+    let profile_for_close = profile.map(|s| s.to_string());
+    window.on_window_event(move |event| {
+        if matches!(event, tauri::WindowEvent::Destroyed) {
+            crate::mcp::emit_event(
+                "window_closed",
+                serde_json::json!({
+                    "profile": profile_for_close,
+                }),
+            );
+        }
+    });
+
+    crate::mcp::emit_event(
+        "window_opened",
+        serde_json::json!({
+            "profile": profile,
+            "title": window.title().unwrap_or_default(),
+            "url": target_url,
+        }),
+    );
 
     Ok(())
 }

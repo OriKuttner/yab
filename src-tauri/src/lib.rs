@@ -29,7 +29,8 @@ pub fn run() {
                --title <TITLE>      Set custom window title for PWA mode\n  \
                --dynamic-title      Allow page title changes when --title is set\n  \
                --profile <PROFILE>  Set profile name for PWA mode\n  \
-               -h, --help           Show this help message and exit"
+               -h, --help           Show this help message and exit\n\n{}",
+            mcp::MCP_HELP_TEXT
         );
         return;
     }
