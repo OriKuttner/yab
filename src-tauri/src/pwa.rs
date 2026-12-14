@@ -902,12 +902,21 @@ fn handle_pwa_key_press(win: &tauri::WebviewWindow, event: &gdk::EventKey) -> gl
         return glib::Propagation::Stop;
     }
 
+    const PWA_HELPERS_JS: &str = include_str!("../assets/pwa_helpers.js");
+
+    fn show_zoom_indicator(wv: &webkit2gtk::WebView, zoom: f64) {
+        let percent = (zoom * 100.0).round() as i32;
+        let js = format!("{}\nwindow.__yabShowZoom({});", PWA_HELPERS_JS, percent);
+        wv.evaluate_javascript(&js, None, None, None::<&webkit2gtk::gio::Cancellable>, |_| {});
+    }
+
     // Ctrl + '+' / '=' / KP_Add - Zoom In
     if is_ctrl && !is_alt && matches(&[keys::plus, keys::equal, keys::KP_Add], &[21, 86]) {
         let _ = win.with_webview(|platform_webview| {
             let wv = platform_webview.inner();
-            let current = wv.zoom_level();
-            wv.set_zoom_level((current + 0.1).min(5.0));
+            let new_zoom = (wv.zoom_level() + 0.1).min(5.0);
+            wv.set_zoom_level(new_zoom);
+            show_zoom_indicator(&wv, new_zoom);
         });
         return glib::Propagation::Stop;
     }
@@ -916,8 +925,9 @@ fn handle_pwa_key_press(win: &tauri::WebviewWindow, event: &gdk::EventKey) -> gl
     if is_ctrl && !is_alt && matches(&[keys::minus, keys::underscore, keys::KP_Subtract], &[20, 82]) {
         let _ = win.with_webview(|platform_webview| {
             let wv = platform_webview.inner();
-            let current = wv.zoom_level();
-            wv.set_zoom_level((current - 0.1).max(0.2));
+            let new_zoom = (wv.zoom_level() - 0.1).max(0.2);
+            wv.set_zoom_level(new_zoom);
+            show_zoom_indicator(&wv, new_zoom);
         });
         return glib::Propagation::Stop;
     }
@@ -925,7 +935,9 @@ fn handle_pwa_key_press(win: &tauri::WebviewWindow, event: &gdk::EventKey) -> gl
     // Ctrl + '0' - Reset zoom
     if is_ctrl && !is_shift && !is_alt && matches(&[keys::_0, keys::KP_0], &[19, 90]) {
         let _ = win.with_webview(|platform_webview| {
-            platform_webview.inner().set_zoom_level(1.0);
+            let wv = platform_webview.inner();
+            wv.set_zoom_level(1.0);
+            show_zoom_indicator(&wv, 1.0);
         });
         return glib::Propagation::Stop;
     }
