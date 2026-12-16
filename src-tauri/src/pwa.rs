@@ -154,6 +154,7 @@ pub fn open_pwa_window(
             if let Some(ucm) = WebViewExt::user_content_manager(&wv) {
                 setup_pwa_standalone_spoof(&ucm);
                 setup_clipboard_bridge(&ucm, Some(&wv));
+                setup_editor_shortcuts(&ucm);
                 setup_pwa_credentials(&ucm, &wv);
             }
 
@@ -1800,6 +1801,53 @@ pub fn setup_clipboard_bridge(
 
     let script = UserScript::new(
         CLIPBOARD_BRIDGE_SCRIPT,
+        UserContentInjectedFrames::AllFrames,
+        UserScriptInjectionTime::Start,
+        &[],
+        &[],
+    );
+    ucm.add_script(&script);
+}
+
+/// Injects standard rich-text formatting shortcuts (Ctrl+B, Ctrl+I, Ctrl+U)
+/// for `contenteditable` elements, which WebKitGTK on Linux does not bind natively.
+#[cfg(target_os = "linux")]
+pub fn setup_editor_shortcuts(ucm: &webkit2gtk::UserContentManager) {
+    use webkit2gtk::{UserContentInjectedFrames, UserContentManagerExt, UserScript, UserScriptInjectionTime};
+
+    const EDITOR_SHORTCUTS_JS: &str = r#"(function() {
+        if (window.__yabEditorShortcutsInit) return;
+        window.__yabEditorShortcutsInit = true;
+
+        var COMMANDS = {
+            KeyB: 'bold',
+            KeyI: 'italic',
+            KeyU: 'underline'
+        };
+
+        document.addEventListener('keydown', function(e) {
+            if (e.defaultPrevented) return;
+            if (!(e.ctrlKey || e.metaKey) || e.altKey || e.shiftKey) return;
+
+            var cmd = COMMANDS[e.code];
+            if (!cmd) return;
+
+            var active = document.activeElement;
+            if (!active) return;
+
+            var isEditable = active.isContentEditable ||
+                (active.closest && active.closest('[contenteditable="true"], [contenteditable=""]'));
+            if (!isEditable) return;
+
+            e.preventDefault();
+            try {
+                document.execCommand(cmd, false);
+            } catch (_) {}
+        });
+    })();"#;
+
+    let script = UserScript::new(
+        EDITOR_SHORTCUTS_JS,
         UserContentInjectedFrames::AllFrames,
         UserScriptInjectionTime::Start,
         &[],
