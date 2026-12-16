@@ -19,6 +19,57 @@ pub const OVERLAY_MODE_HIDDEN: u8 = 0;
 pub const OVERLAY_MODE_URL_BAR: u8 = 1;
 pub const OVERLAY_MODE_FULL: u8 = 2;
 
+pub const RTL_SHIFT_ARROW_SCRIPT: &str = r#"
+(function() {
+  if (window.__yabRtlShiftArrowInit) return;
+  window.__yabRtlShiftArrowInit = true;
+  var rtlRegex = /[\u0590-\u05FF\u0600-\u06FF]/;
+
+  document.addEventListener('keydown', function(e) {
+    if (!e.shiftKey || e.ctrlKey || e.altKey || e.metaKey) return;
+    if (e.key !== 'ArrowLeft' && e.key !== 'ArrowRight') return;
+    var el = e.target;
+    if (!el || el.nodeType !== 1) el = document.activeElement;
+    if (!el || el.nodeType !== 1) return;
+    var dir = window.getComputedStyle(el).direction;
+
+    if (el.isContentEditable) {
+      var sel = window.getSelection();
+      if (!sel || typeof sel.modify !== 'function') return;
+      var nodeText = (sel.anchorNode && sel.anchorNode.textContent) || el.textContent || '';
+      if (dir !== 'rtl' && !rtlRegex.test(nodeText)) return;
+      e.preventDefault();
+      sel.modify('extend', e.key === 'ArrowLeft' ? 'forward' : 'backward', 'character');
+      return;
+    }
+
+    if ((el.tagName === 'TEXTAREA' || el.tagName === 'INPUT') && typeof el.selectionStart === 'number') {
+      if (dir !== 'rtl' && !rtlRegex.test(el.value || '')) return;
+      e.preventDefault();
+      var start = el.selectionStart;
+      var end = el.selectionEnd;
+      var selDir = el.selectionDirection || 'none';
+      var len = el.value.length;
+      var delta = e.key === 'ArrowLeft' ? 1 : -1;
+
+      if (start === end) {
+        var next = Math.max(0, Math.min(len, start + delta));
+        if (delta > 0) el.setSelectionRange(start, next, 'forward');
+        else el.setSelectionRange(next, end, 'backward');
+      } else if (selDir === 'backward') {
+        var nextStart = Math.max(0, Math.min(len, start + delta));
+        if (nextStart <= end) el.setSelectionRange(nextStart, end, nextStart === end ? 'none' : 'backward');
+        else el.setSelectionRange(end, nextStart, 'forward');
+      } else {
+        var nextEnd = Math.max(0, Math.min(len, end + delta));
+        if (nextEnd >= start) el.setSelectionRange(start, nextEnd, nextEnd === start ? 'none' : 'forward');
+        else el.setSelectionRange(nextEnd, start, 'backward');
+      }
+    }
+  }, true);
+})();
+"#;
+
 pub static OVERLAY_MODE: AtomicU8 = AtomicU8::new(OVERLAY_MODE_FULL);
 
 const DEFAULT_URL_BAR_OVERLAY_HEIGHT: usize = 52;
@@ -1766,7 +1817,8 @@ pub fn open_tab(
     let mut wv_builder = WebviewBuilder::new(&tab_id, WebviewUrl::External(parsed_url))
         .user_agent(&get_user_agent())
         .initialization_script(auto_recovery_script)
-        .initialization_script(new_tab_script);
+        .initialization_script(new_tab_script)
+        .initialization_script(RTL_SHIFT_ARROW_SCRIPT);
 
     if !profile_name.is_empty() && profile_name != "default" {
         let profile_dir = crate::db::data_dir().join("profiles").join(&profile_name);

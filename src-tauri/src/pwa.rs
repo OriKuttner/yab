@@ -72,7 +72,8 @@ pub fn open_pwa_window(
         .inner_size(init_w, init_h)
         .resizable(true)
         .decorations(true)
-        .user_agent(&ua);
+        .user_agent(&ua)
+        .initialization_script(crate::tabs::RTL_SHIFT_ARROW_SCRIPT);
 
     if let Some((x, y, _, _)) = saved_state {
         builder = builder.position(x as f64, y as f64);
