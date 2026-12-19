@@ -698,6 +698,12 @@ pub fn handle_gtk_key_press(app: &AppHandle, event: &gdk::EventKey) -> glib::Pro
             || hw_codes.contains(&hw)
     };
 
+    // F1 => Open Help & Daphy Chat window
+    if !is_ctrl && !is_shift && !is_alt && keyval == keys::F1 {
+        crate::help_chat::open_help_chat_window(app, "tab", None, None);
+        return glib::Propagation::Stop;
+    }
+
     // F12 / Ctrl + Shift + I => Open Developer Tools (Web Inspector)
     if (!is_ctrl && !is_shift && !is_alt && keyval == keys::F12)
         || (is_ctrl && is_shift && !is_alt && matches(&[keys::i, keys::I], &[31]))
@@ -764,8 +770,8 @@ pub fn handle_gtk_key_press(app: &AppHandle, event: &gdk::EventKey) -> glib::Pro
         return glib::Propagation::Stop;
     }
 
-    // Ctrl + B / D => Toggle Bookmark for current tab
-    if is_ctrl && !is_shift && !is_alt && (matches(&[keys::b, keys::B], &[56]) || matches(&[keys::d, keys::D], &[40])) {
+    // Ctrl + D => Toggle Bookmark for current tab
+    if is_ctrl && !is_shift && !is_alt && matches(&[keys::d, keys::D], &[40]) {
         if let Some(overlay) = app.get_webview_window("overlay") {
             let _ = overlay.emit("toggle-bookmark", ());
         }

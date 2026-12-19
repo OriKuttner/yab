@@ -22,6 +22,7 @@ import { ProfilesModalComponent } from "./profiles/profiles-modal.component";
 import { SiteSettingsModalComponent } from "./site-settings/site-settings-modal.component";
 import { AboutModalComponent } from "./about/about-modal.component";
 import { PwaModalComponent } from "./pwa/pwa-modal.component";
+import { HelpChatComponent } from "./help-chat/help-chat.component";
 
 export interface Tab {
   id: string;
@@ -107,11 +108,13 @@ export interface DownloadItem {
     AboutModalComponent,
     SiteSettingsModalComponent,
     PwaModalComponent,
+    HelpChatComponent,
   ],
   templateUrl: "./app.component.html",
   styleUrl: "./app.component.css",
 })
 export class AppComponent {
+  readonly isHelpWindow = window.location.search.includes("mode=help");
   // Tabs state
   tabs = signal<Tab[]>([]);
   activeTabId = signal<string | null>(null);
@@ -664,8 +667,8 @@ export class AppComponent {
       return;
     }
 
-    // Ctrl+B or Ctrl+D -> Quick Bookmark current page
-    if (ctrl && !shift && !alt && (code === "KeyB" || code === "KeyD")) {
+    // Ctrl+D -> Quick Bookmark current page
+    if (ctrl && !shift && !alt && code === "KeyD") {
       event.preventDefault();
       this.toggleBookmarkCurrentTab();
       return;
@@ -769,10 +772,17 @@ export class AppComponent {
       return;
     }
 
+    // Ctrl+Shift+F5 -> Check for binary update and restart if updated
+    if (ctrl && shift && !alt && code === "F5") {
+      event.preventDefault();
+      invoke("check_and_restart_if_updated_cmd");
+      return;
+    }
+
     // Ctrl+Shift+R or Ctrl+F5 -> Hard Reload (Bypass Cache & Service Worker)
     if (
       (ctrl && shift && !alt && code === "KeyR") ||
-      (ctrl && !alt && code === "F5")
+      (ctrl && !shift && !alt && code === "F5")
     ) {
       event.preventDefault();
       this.reloadCurrentTab(true);

@@ -1,4 +1,5 @@
-<div class="browser-shell" [class.no-tabs]="!hasActiveWebpage() && !isDrawerOpen()" [class.drawer-open]="isDrawerOpen()">
+<app-help-chat *ngIf="isHelpWindow"></app-help-chat>
+<div *ngIf="!isHelpWindow" class="browser-shell" [class.no-tabs]="!hasActiveWebpage() && !isDrawerOpen()" [class.drawer-open]="isDrawerOpen()">
   <!-- Top Trigger Zone for Hover (when tabs are open) -->
   <div
     class="hover-trigger"
@@ -104,7 +105,7 @@
           class="icon-btn"
           (click)="toggleBookmarkCurrentTab()"
           [style.color]="isCurrentUrlBookmarked() ? '#eab308' : ''"
-          [title]="isCurrentUrlBookmarked() ? 'Remove Bookmark (Ctrl+B)' : 'Bookmark this page (Ctrl+B)'"
+          [title]="isCurrentUrlBookmarked() ? 'Remove Bookmark (Ctrl+D)' : 'Bookmark this page (Ctrl+D)'"
         >
           {{ isCurrentUrlBookmarked() ? '★' : '☆' }}
         </button>

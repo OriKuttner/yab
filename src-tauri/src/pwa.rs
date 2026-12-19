@@ -29,6 +29,92 @@ pub fn list_open_windows(app: &AppHandle) -> Vec<(String, String)> {
         .collect()
 }
 
+#[derive(Clone, serde::Serialize, serde::Deserialize)]
+pub struct PwaWindowInfo {
+    pub url: String,
+    pub title: Option<String>,
+    pub dynamic_title: bool,
+    pub profile: Option<String>,
+}
+
+static OPEN_PWA_WINDOWS: std::sync::OnceLock<std::sync::Mutex<std::collections::HashMap<String, PwaWindowInfo>>> =
+    std::sync::OnceLock::new();
+
+fn pwa_restart_file_path() -> std::path::PathBuf {
+    let home = std::env::var("HOME").unwrap_or_else(|_| "/tmp".to_string());
+    std::path::PathBuf::from(home).join(".config").join("yab").join("restart_pwas.json")
+}
+
+fn log_pwa_restart(msg: &str) {
+    use std::io::Write;
+    eprintln!("{}", msg);
+    if let Ok(mut f) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open("/tmp/yab-pwa-restart.log")
+    {
+        let _ = writeln!(f, "{}", msg);
+    }
+}
+
+pub fn save_open_pwa_windows_for_restart() {
+    let map = OPEN_PWA_WINDOWS.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()));
+    if let Ok(guard) = map.lock() {
+        let list: Vec<PwaWindowInfo> = guard.values().cloned().collect();
+        log_pwa_restart(&format!("[PWA Restart] Saving {} open PWA window(s)", list.len()));
+        if !list.is_empty() {
+            let path = pwa_restart_file_path();
+            if let Some(parent) = path.parent() {
+                let _ = std::fs::create_dir_all(parent);
+            }
+            if let Ok(json) = serde_json::to_string(&list) {
+                if let Err(e) = std::fs::write(&path, json) {
+                    log_pwa_restart(&format!("[PWA Restart] Failed to write {:?}: {}", path, e));
+                }
+            }
+        }
+    }
+}
+
+pub fn restore_open_pwa_windows_after_restart(app: &AppHandle) -> bool {
+    let path = pwa_restart_file_path();
+    if !path.exists() {
+        return false;
+    }
+    let content = match std::fs::read_to_string(&path) {
+        Ok(c) => c,
+        Err(e) => {
+            log_pwa_restart(&format!("[PWA Restart] Failed to read {:?}: {}", path, e));
+            return false;
+        }
+    };
+    let _ = std::fs::remove_file(&path);
+    let list: Vec<PwaWindowInfo> = match serde_json::from_str(&content) {
+        Ok(l) => l,
+        Err(e) => {
+            log_pwa_restart(&format!("[PWA Restart] Failed to parse restart_pwas.json: {}", e));
+            return false;
+        }
+    };
+    log_pwa_restart(&format!("[PWA Restart] Restoring {} PWA window(s)", list.len()));
+    if list.is_empty() {
+        return false;
+    }
+    for info in list {
+        log_pwa_restart(&format!("[PWA Restart] Reopening PWA: url={}, profile={:?}", info.url, info.profile));
+        if let Err(e) = open_pwa_window(
+            app,
+            &info.url,
+            info.title.as_deref(),
+            info.dynamic_title,
+            info.profile.as_deref(),
+        ) {
+            log_pwa_restart(&format!("[PWA Restart] Failed to reopen {}: {}", info.url, e));
+        }
+    }
+    true
+}
+
 /// Opens a standalone PWA window without browser chrome / overlay.
 pub fn open_pwa_window(
     app: &AppHandle,
@@ -92,6 +178,30 @@ pub fn open_pwa_window(
     let window = builder
         .build()
         .map_err(|e| format!("Failed to create PWA window: {}", e))?;
+
+    {
+        let map = OPEN_PWA_WINDOWS.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()));
+        if let Ok(mut guard) = map.lock() {
+            guard.insert(
+                window_label.clone(),
+                PwaWindowInfo {
+                    url: target_url.to_string(),
+                    title: title.map(|s| s.to_string()),
+                    dynamic_title,
+                    profile: profile.map(|s| s.to_string()),
+                },
+            );
+        }
+        let label_for_destroy = window_label.clone();
+        window.on_window_event(move |event| {
+            if let tauri::WindowEvent::Destroyed = event {
+                let map = OPEN_PWA_WINDOWS.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()));
+                if let Ok(mut guard) = map.lock() {
+                    guard.remove(&label_for_destroy);
+                }
+            }
+        });
+    }
 
     #[cfg(target_os = "linux")]
     {
@@ -844,6 +954,18 @@ fn handle_pwa_key_press(win: &tauri::WebviewWindow, event: &gdk::EventKey) -> gl
             || hw_codes.contains(&hw)
     };
 
+    // F1 - Open Help & Daphy Chat window
+    if !is_ctrl && !is_alt && !is_shift && keyval == keys::F1 {
+        let current_url = win.url().ok().map(|u| u.to_string());
+        let profile = OPEN_PWA_WINDOWS
+            .get()
+            .and_then(|m| m.lock().ok())
+            .and_then(|guard| guard.get(win.label()).and_then(|info| info.profile.clone()))
+            .or_else(|| Some("default".to_string()));
+        crate::help_chat::open_help_chat_window(win.app_handle(), "pwa", current_url, profile);
+        return glib::Propagation::Stop;
+    }
+
     // F2 - Rename window title
     if !is_ctrl && !is_alt && !is_shift && keyval == keys::F2 {
         use gtk::prelude::*;
@@ -894,9 +1016,15 @@ fn handle_pwa_key_press(win: &tauri::WebviewWindow, event: &gdk::EventKey) -> gl
         return glib::Propagation::Stop;
     }
 
+    // Ctrl+Shift+F5 - Check for binary update and restart if updated
+    if is_ctrl && is_shift && !is_alt && keyval == keys::F5 {
+        crate::check_and_restart_if_updated(win.app_handle().clone());
+        return glib::Propagation::Stop;
+    }
+
     // Ctrl+Shift+R / Ctrl+F5 - Hard reload
     if (is_ctrl && is_shift && matches(&[keys::r, keys::R], &[27]))
-        || (is_ctrl && keyval == keys::F5)
+        || (is_ctrl && !is_shift && keyval == keys::F5)
     {
         let _ = win.with_webview(|platform_webview| {
             platform_webview.inner().reload_bypass_cache();

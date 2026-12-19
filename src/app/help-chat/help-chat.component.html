@@ -1,0 +1,72 @@
+<div class="help-chat-container">
+  <section class="help-section">
+    <div class="mode-header">
+      <span class="mode-badge" [class.pwa]="context.mode === 'pwa'">
+        {{ context.mode === 'pwa' ? 'pwa mode' : 'tab mode' }}
+      </span>
+      <div class="pwa-meta" *ngIf="context.mode === 'pwa'">
+        <div *ngIf="context.url" class="meta-row"><strong>URL:</strong> {{ context.url }}</div>
+        <div *ngIf="context.profile" class="meta-row"><strong>Profile:</strong> {{ context.profile }}</div>
+      </div>
+      <div *ngIf="context.version" class="meta-row pwa-meta"><strong>Version:</strong> {{ context.version }}</div>
+    </div>
+    <pre class="cli-help" style="color: #cf222e;" *ngIf="debugError">{{ debugError }}</pre>
+    <pre class="cli-help" *ngIf="yabHelpText">{{ yabHelpText }}</pre>
+    <div class="commands-help">
+      <h3>Chat Commands</h3>
+      <ul>
+        <li><code>/s</code> — Set Daphy's system prompt</li>
+        <li><code>/k</code> — Configure API endpoint, model, and API key</li>
+      </ul>
+    </div>
+  </section>
+
+  <section class="chat-messages" *ngIf="!showConfigForm && messages.length > 0">
+    <div
+      *ngFor="let msg of messages"
+      class="message"
+      [class.user]="msg.sender === 'user'"
+      [class.daphy]="msg.sender === 'daphy'"
+      [class.info]="msg.sender === 'info'"
+    >
+      <span class="sender-label" *ngIf="msg.sender !== 'info'">
+        {{ msg.sender === 'user' ? 'You' : 'Daphy' }}:
+      </span>
+      <span class="message-text">{{ msg.text }}</span>
+    </div>
+  </section>
+
+  <footer class="bottom-panel">
+    <form class="config-form" *ngIf="showConfigForm" (ngSubmit)="saveConfig()">
+      <h3>Daphy API Settings</h3>
+      <div class="form-field">
+        <label for="daphy-endpoint">Endpoint</label>
+        <input id="daphy-endpoint" type="text" [(ngModel)]="config.endpoint" name="endpoint" required />
+      </div>
+      <div class="form-field">
+        <label for="daphy-model">Model</label>
+        <input id="daphy-model" type="text" [(ngModel)]="config.model" name="model" required />
+      </div>
+      <div class="form-field">
+        <label for="daphy-key">API Key</label>
+        <input id="daphy-key" type="password" [(ngModel)]="config.api_key" name="api_key" />
+      </div>
+      <button type="submit" class="save-btn">Save &amp; Start Chat</button>
+    </form>
+
+    <div class="chat-input-row" *ngIf="!showConfigForm">
+      <textarea
+        #chatInput
+        rows="1"
+        [(ngModel)]="userInput"
+        (input)="autoResize(chatInput)"
+        (keydown)="onInputKeydown($event)"
+        [disabled]="isSending"
+        aria-label="Chat with Daphy"
+      ></textarea>
+      <button type="button" class="send-btn" (click)="sendMessage()" [disabled]="isSending || !userInput.trim()">
+        {{ isSending ? '...' : 'Send' }}
+      </button>
+    </div>
+  </footer>
+</div>

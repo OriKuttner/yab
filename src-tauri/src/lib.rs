@@ -5,6 +5,7 @@ pub mod bookmarks;
 pub mod credentials;
 pub mod db;
 pub mod eval;
+pub mod help_chat;
 pub mod history;
 pub mod mcp;
 pub mod pwa;
@@ -115,6 +116,8 @@ pub fn run() {
                 i += 1;
             }
 
+            init_exe_fingerprint();
+
             // If launched in PWA mode, ONLY open PWA window and skip main browser windows
             if let Some(url) = startup_pwa {
                 let _ = pwa::open_pwa_window(
@@ -124,12 +127,16 @@ pub fn run() {
                     startup_dynamic_title,
                     startup_profile.as_deref(),
                 );
+                let _ = pwa::restore_open_pwa_windows_after_restart(app.handle());
                 // Start native MCP server on port 3567
                 crate::mcp::start_mcp_server(app.handle().clone());
                 return Ok(());
             }
 
-            create_main_browser_windows(app.handle())?;
+            let restored_pwas = pwa::restore_open_pwa_windows_after_restart(app.handle());
+            if !restored_pwas {
+                create_main_browser_windows(app.handle())?;
+            }
 
             // Start native MCP server on port 3567
             crate::mcp::start_mcp_server(app.handle().clone());
@@ -200,10 +207,57 @@ pub fn run() {
             pwa::install_pwa,
             pwa::list_installed_pwas,
             pwa::uninstall_pwa,
-            pwa::clear_pwa_storage
+            pwa::clear_pwa_storage,
+            help_chat::get_help_context,
+            help_chat::get_yab_help_text,
+            help_chat::get_daphy_config,
+            help_chat::save_daphy_config,
+            help_chat::daphy_chat_completion,
+            check_and_restart_if_updated_cmd
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
+}
+
+static INITIAL_EXE_FINGERPRINT: std::sync::OnceLock<(std::path::PathBuf, u64, Option<std::time::SystemTime>)> =
+    std::sync::OnceLock::new();
+
+fn init_exe_fingerprint() {
+    if let Ok(exe) = std::env::current_exe() {
+        if let Ok(meta) = std::fs::metadata(&exe) {
+            let _ = INITIAL_EXE_FINGERPRINT.set((exe, meta.len(), meta.modified().ok()));
+        }
+    }
+}
+
+#[tauri::command]
+fn check_and_restart_if_updated_cmd(app: tauri::AppHandle) {
+    check_and_restart_if_updated(app);
+}
+
+pub fn check_and_restart_if_updated(app: tauri::AppHandle) {
+    let mut updated = false;
+
+    if let Ok(current) = std::env::current_exe() {
+        if current.to_string_lossy().ends_with(" (deleted)") {
+            updated = true;
+        }
+    }
+
+    if !updated {
+        if let Some((path, init_len, init_mtime)) = INITIAL_EXE_FINGERPRINT.get() {
+            if let Ok(meta) = std::fs::metadata(path) {
+                if meta.len() != *init_len || meta.modified().ok() != *init_mtime {
+                    updated = true;
+                }
+            }
+        }
+    }
+
+    if updated {
+        pwa::save_open_pwa_windows_for_restart();
+        app.restart();
+    }
 }
 
 pub fn create_main_browser_windows(app: &tauri::AppHandle) -> Result<(), Box<dyn std::error::Error>> {
