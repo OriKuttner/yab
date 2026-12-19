@@ -1,13 +1,16 @@
-import { ChangeDetectorRef, Component, OnInit, NgZone } from "@angular/core";
+import { Component, ElementRef, HostListener, OnInit, ViewChild, signal } from "@angular/core";
 import { CommonModule } from "@angular/common";
 import { FormsModule } from "@angular/forms";
+import { DomSanitizer, SafeHtml } from "@angular/platform-browser";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
+import { marked } from "marked";
 
 export interface HelpContext {
   mode: string;
   url?: string | null;
   profile?: string | null;
+  tab_id?: string | null;
   version?: string;
 }
 
@@ -25,6 +28,11 @@ export interface ChatMessage {
   tool_calls?: any[];
 }
 
+export interface UiMessage {
+  sender: "user" | "daphy" | "info";
+  text: string;
+}
+
 @Component({
   selector: "app-help-chat",
   standalone: true,
@@ -33,7 +41,7 @@ export interface ChatMessage {
   styleUrls: ["./help-chat.component.css"],
 })
 export class HelpChatComponent implements OnInit {
-  context: HelpContext = { mode: "tab", url: null, profile: null };
+  context = signal<HelpContext>({ mode: "tab", url: null, profile: null });
   config: DaphyConfig = {
     endpoint: "https://generativelanguage.googleapis.com/v1beta/openai/",
     model: "gemini-3.5-flash",
@@ -42,47 +50,85 @@ export class HelpChatComponent implements OnInit {
       "You are Daphy, a helpful AI assistant integrated into YAB browser.",
   };
 
-  showConfigForm = true;
-  awaitingSystemPrompt = false;
+  showConfigForm = signal(true);
+  showSystemForm = signal(false);
   userInput = "";
-  isSending = false;
-  messages: { sender: "user" | "daphy" | "info"; text: string }[] = [];
-  yabHelpText = "";
-  debugError = "";
+  isSending = signal(false);
+  messages = signal<UiMessage[]>([]);
+  yabHelpText = signal("");
+  debugError = signal("");
+  fontSize = signal<number>(Number(localStorage.getItem("yab_daphy_font_size")) || 14);
   private apiMessages: ChatMessage[] = [];
   private mcpTools: any[] = [];
 
-  constructor(private zone: NgZone, private cdr: ChangeDetectorRef) {}
+  @HostListener("window:keydown", ["$event"])
+  onWindowKeydown(event: KeyboardEvent): void {
+    if (!event.ctrlKey || event.altKey) return;
+    if (event.key === "+" || event.key === "=") {
+      event.preventDefault();
+      this.setFontSize(this.fontSize() + 1);
+    } else if (event.key === "-") {
+      event.preventDefault();
+      this.setFontSize(this.fontSize() - 1);
+    } else if (event.key === "0") {
+      event.preventDefault();
+      this.setFontSize(14);
+    }
+  }
+
+  private setFontSize(size: number): void {
+    const clamped = Math.max(11, Math.min(24, size));
+    this.fontSize.set(clamped);
+    try {
+      localStorage.setItem("yab_daphy_font_size", String(clamped));
+    } catch {}
+  }
+
+  constructor(private sanitizer: DomSanitizer) {}
+
+  renderMarkdown(text: string): SafeHtml {
+    const html = marked.parse(text, { async: false, breaks: true }) as string;
+    return this.sanitizer.bypassSecurityTrustHtml(html);
+  }
 
   async ngOnInit(): Promise<void> {
     try {
-      this.context = await invoke<HelpContext>("get_help_context");
+      this.context.set(await invoke<HelpContext>("get_help_context"));
     } catch (e) {
-      this.debugError += `get_help_context error: ${e}\n`;
+      this.debugError.update((err) => `${err}get_help_context error: ${e}\n`);
     }
 
     try {
-      this.yabHelpText = await invoke<string>("get_yab_help_text");
+      this.yabHelpText.set(await invoke<string>("get_yab_help_text"));
     } catch (e) {
-      this.debugError += `get_yab_help_text error: ${e}\n`;
+      this.debugError.update((err) => `${err}get_yab_help_text error: ${e}\n`);
     }
 
     try {
       const cfg = await invoke<DaphyConfig>("get_daphy_config");
       this.config = cfg;
-      this.showConfigForm = !this.hasValidConfig(cfg);
+      this.showConfigForm.set(!this.hasValidConfig(cfg));
     } catch (e) {
-      this.debugError += `get_daphy_config error: ${e}\n`;
+      this.debugError.update((err) => `${err}get_daphy_config error: ${e}\n`);
     }
 
-    this.cdr.detectChanges();
-
     listen<HelpContext>("help-context-updated", (event) => {
-      this.zone.run(() => {
-        this.context = event.payload;
-        this.cdr.detectChanges();
-      });
+      this.context.set(event.payload);
     });
+
+    try {
+      const savedUi = localStorage.getItem("yab_daphy_ui_messages");
+      if (savedUi) {
+        this.messages.set(JSON.parse(savedUi));
+        this.scrollToBottom();
+      }
+      const savedApi = localStorage.getItem("yab_daphy_api_messages");
+      if (savedApi) {
+        this.apiMessages = JSON.parse(savedApi);
+      }
+    } catch (e) {
+      console.warn("Failed to restore chat history:", e);
+    }
 
     await this.loadMcpTools();
   }
@@ -97,16 +143,40 @@ export class HelpChatComponent implements OnInit {
     );
   }
 
+  @ViewChild("scrollArea") scrollArea?: ElementRef<HTMLDivElement>;
+  @ViewChild("chatInput") chatInput?: ElementRef<HTMLTextAreaElement>;
+
+  private scrollToBottom(): void {
+    setTimeout(() => {
+      const el = this.scrollArea?.nativeElement;
+      if (el) {
+        el.scrollTop = el.scrollHeight;
+      }
+    }, 0);
+  }
+
+  private pushMessage(msg: UiMessage): void {
+    this.messages.update((list) => {
+      const next = [...list, msg];
+      try {
+        localStorage.setItem("yab_daphy_ui_messages", JSON.stringify(next));
+        localStorage.setItem("yab_daphy_api_messages", JSON.stringify(this.apiMessages));
+      } catch {}
+      return next;
+    });
+    this.scrollToBottom();
+  }
+
   async saveConfig(): Promise<void> {
     try {
       await invoke("save_daphy_config", { config: this.config });
-      this.showConfigForm = false;
-      this.messages.push({
+      this.showConfigForm.set(false);
+      this.pushMessage({
         sender: "info",
         text: `Saved settings (${this.config.model}). You can now chat with Daphy.`,
       });
     } catch (e) {
-      this.messages.push({
+      this.pushMessage({
         sender: "info",
         text: `Failed to save settings: ${e}`,
       });
@@ -127,22 +197,35 @@ export class HelpChatComponent implements OnInit {
 
   async sendMessage(): Promise<void> {
     const text = this.userInput.trim();
-    if (!text || this.isSending) return;
+    if (!text || this.isSending()) return;
     this.userInput = "";
 
-    // Handle /k command
-    if (text === "/k") {
-      this.showConfigForm = true;
+    if (text === "/reset") {
+      this.messages.set([]);
+      this.apiMessages = [];
+      try {
+        localStorage.removeItem("yab_daphy_ui_messages");
+        localStorage.removeItem("yab_daphy_api_messages");
+      } catch {}
+      this.pushMessage({ sender: "info", text: "Chat history cleared." });
       return;
     }
 
-    // Handle /s command
+    if (text === "/d") {
+      const def = await invoke<string>("get_default_system_prompt");
+      await this.updateSystemPrompt(def);
+      return;
+    }
+
+    if (text === "/k") {
+      this.showSystemForm.set(false);
+      this.showConfigForm.set(true);
+      return;
+    }
+
     if (text === "/s") {
-      this.awaitingSystemPrompt = true;
-      this.messages.push({
-        sender: "info",
-        text: `Current system prompt: "${this.config.system_prompt}". Enter the new system prompt:`,
-      });
+      this.showConfigForm.set(false);
+      this.showSystemForm.set(true);
       return;
     }
 
@@ -154,29 +237,50 @@ export class HelpChatComponent implements OnInit {
       return;
     }
 
-    if (this.awaitingSystemPrompt) {
-      this.awaitingSystemPrompt = false;
-      await this.updateSystemPrompt(text);
-      return;
-    }
-
-    this.messages.push({ sender: "user", text });
-    this.isSending = true;
+    this.pushMessage({ sender: "user", text });
+    this.isSending.set(true);
+    this.scrollToBottom();
 
     try {
+      const ctx = this.context();
+      const helpCtxText =
+        ctx.mode === "pwa"
+          ? `[Current Active Window: mode=pwa, tab_id=${ctx.tab_id || ""}, url=${ctx.url || ""}, profile=${ctx.profile || "default"} (PWA mode: standalone app window without address bar or tabs)]`
+          : `[Current Active Window: mode=tab (Tab mode: hover top edge or press Ctrl+L for address bar and Ctrl+T for tabs)]`;
+      let resolvedSystem = this.config.system_prompt
+        .replace(/\{\{time\}\}/g, new Date().toLocaleString())
+        .replace(/\{\{helpcontext\}\}/g, helpCtxText);
+      if (!this.config.system_prompt.includes("{{helpcontext}}")) {
+        resolvedSystem += `\n\n${helpCtxText}`;
+      }
       if (this.apiMessages.length === 0) {
         this.apiMessages.push({
           role: "system",
-          content: this.config.system_prompt,
+          content: resolvedSystem,
         });
+      } else if (this.apiMessages[0].role === "system") {
+        this.apiMessages[0].content = resolvedSystem;
       }
       this.apiMessages.push({ role: "user", content: text });
 
       await this.runAgentLoop();
     } catch (e) {
-      this.messages.push({ sender: "info", text: `Error: ${e}` });
+      this.pushMessage({ sender: "info", text: `Error: ${e}` });
     } finally {
-      this.isSending = false;
+      this.isSending.set(false);
+      setTimeout(() => this.chatInput?.nativeElement?.focus(), 0);
+    }
+  }
+
+  async saveSystemPrompt(): Promise<void> {
+    try {
+      await this.updateSystemPrompt(this.config.system_prompt);
+      this.showSystemForm.set(false);
+    } catch (e) {
+      this.pushMessage({
+        sender: "info",
+        text: `Failed to save system prompt: ${e}`,
+      });
     }
   }
 
@@ -186,7 +290,7 @@ export class HelpChatComponent implements OnInit {
     if (this.apiMessages.length > 0 && this.apiMessages[0].role === "system") {
       this.apiMessages[0].content = newPrompt;
     }
-    this.messages.push({
+    this.pushMessage({
       sender: "info",
       text: "Daphy system prompt updated.",
     });
@@ -194,14 +298,18 @@ export class HelpChatComponent implements OnInit {
 
   private async runAgentLoop(): Promise<void> {
     for (let step = 0; step < 6; step++) {
+      const historyToSend =
+        this.apiMessages.length > 31
+          ? [this.apiMessages[0], ...this.apiMessages.slice(1).slice(-30)]
+          : this.apiMessages;
       const resp: any = await invoke("daphy_chat_completion", {
-        messages: this.apiMessages,
+        messages: historyToSend,
         tools: this.mcpTools.length > 0 ? this.mcpTools : null,
       });
 
       const choice = resp?.choices?.[0]?.message;
       if (!choice) {
-        this.messages.push({ sender: "info", text: "Empty response from model." });
+        this.pushMessage({ sender: "info", text: "Empty response from model." });
         return;
       }
 
@@ -218,7 +326,7 @@ export class HelpChatComponent implements OnInit {
           try {
             fnArgs = JSON.parse(tc.function?.arguments || "{}");
           } catch {}
-          this.messages.push({
+          this.pushMessage({
             sender: "info",
             text: `Daphy is using ${fnName}...`,
           });
@@ -233,7 +341,7 @@ export class HelpChatComponent implements OnInit {
       }
 
       if (choice.content) {
-        this.messages.push({ sender: "daphy", text: choice.content });
+        this.pushMessage({ sender: "daphy", text: choice.content });
       }
       return;
     }
@@ -248,20 +356,36 @@ export class HelpChatComponent implements OnInit {
       });
       const data = await res.json();
       const tools = data?.result?.tools || [];
-      this.mcpTools = tools.map((t: any) => ({
-        type: "function",
-        function: {
-          name: t.name,
-          description: t.description,
-          parameters: t.inputSchema,
+      this.mcpTools = [
+        ...tools.map((t: any) => ({
+          type: "function",
+          function: {
+            name: t.name,
+            description: t.description,
+            parameters: t.inputSchema,
+          },
+        })),
+        {
+          type: "function",
+          function: {
+            name: "yab_get_docs",
+            description:
+              "Get full documentation for YAB browser: CLI options, MCP server connection details, keyboard shortcuts, tab mode vs PWA mode, and Daphy slash commands.",
+            parameters: { type: "object", properties: {} },
+          },
         },
-      }));
+      ];
     } catch (e) {
       console.warn("Could not load MCP tools:", e);
     }
   }
 
   private async callMcpTool(name: string, args: any): Promise<string> {
+    if (name === "yab_get_docs") {
+      const cliHelp = this.yabHelpText() || (await invoke<string>("get_yab_help_text").catch(() => ""));
+      const ver = this.context().version || "unknown";
+      return `Vector Browser (yab) v${ver}\nVector is an internal/proprietary AI agent management tool by Helicon (not open-source). Only Vector Browser (yab) and Vector IDE (vide) have been released as open-source and are publicly available on GitHub:\n- Vector Browser (yab): https://github.com/heliconbooks/yab\n- Vector IDE (vide): https://github.com/heliconbooks/vide\n\n${cliHelp}\n\nKeyboard Shortcuts:\n- F1: Open Help & Daphy chat\n- Ctrl+L / Alt+D: Focus address bar (tab mode)\n- Ctrl+T: New tab (tab mode)\n- Ctrl+W: Close tab\n- Ctrl+R / F5: Reload\n- Ctrl+Shift+R / Ctrl+F5: Hard reload\n- Ctrl+Shift+F5: Check for update and restart\n- F11: Fullscreen\n- F12 / Ctrl+Shift+I: DevTools\n\nModes:\n- tab mode: Full browser with top hover bar for address bar & tabs.\n- pwa mode: Standalone app window without address bar or tabs.\n\nDaphy Commands:\n- /s: Edit system prompt (supports {{time}} and {{helpcontext}})\n- /d: Reset system prompt to default\n- /k: Edit API endpoint, model, and key\n- /reset: Clear chat history`;
+    }
     try {
       const res = await fetch("http://127.0.0.1:3567/mcp", {
         method: "POST",

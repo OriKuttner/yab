@@ -420,11 +420,17 @@ pub fn hide_overlay_window(app: &AppHandle) {
     if let Some(overlay) = app.get_webview_window("overlay") {
         let _ = overlay.hide();
     }
-    if let Some(main) = app.get_window("main") {
-        let _ = main.set_focus();
-    }
-    if let Some(active_wv) = get_active_tab_webview(app, None) {
-        let _ = active_wv.set_focus();
+    let help_visible = app
+        .get_webview_window("help-chat")
+        .and_then(|w| w.is_visible().ok())
+        .unwrap_or(false);
+    if !help_visible {
+        if let Some(main) = app.get_window("main") {
+            let _ = main.set_focus();
+        }
+        if let Some(active_wv) = get_active_tab_webview(app, None) {
+            let _ = active_wv.set_focus();
+        }
     }
 }
 
@@ -700,7 +706,7 @@ pub fn handle_gtk_key_press(app: &AppHandle, event: &gdk::EventKey) -> glib::Pro
 
     // F1 => Open Help & Daphy Chat window
     if !is_ctrl && !is_shift && !is_alt && keyval == keys::F1 {
-        crate::help_chat::open_help_chat_window(app, "tab", None, None);
+        crate::help_chat::open_help_chat_window(app, "tab", None, None, None);
         return glib::Propagation::Stop;
     }
 

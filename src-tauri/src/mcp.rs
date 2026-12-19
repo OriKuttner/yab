@@ -456,7 +456,7 @@ async fn handle_tool_call(
             let res = app.run_on_main_thread(move || {
                 let windows: Vec<Value> = crate::pwa::list_open_windows(&app_clone)
                     .into_iter()
-                    .map(|(profile, title)| json!({ "profile": profile, "title": title }))
+                    .map(|(profile, title, label)| json!({ "profile": profile, "title": title, "tab_id": label }))
                     .collect();
                 let _ = tx.send(windows);
             });

@@ -13,7 +13,7 @@ pub fn get_window_title_by_profile(app: &AppHandle, profile: &str) -> Option<Str
     win.title().ok()
 }
 
-pub fn list_open_windows(app: &AppHandle) -> Vec<(String, String)> {
+pub fn list_open_windows(app: &AppHandle) -> Vec<(String, String, String)> {
     let Some(lock) = PWA_PROFILES.get() else {
         return Vec::new();
     };
@@ -24,7 +24,7 @@ pub fn list_open_windows(app: &AppHandle) -> Vec<(String, String)> {
         .filter_map(|(profile, label)| {
             let win = app.get_webview_window(label)?;
             let title = win.title().ok()?;
-            Some((profile.clone(), title))
+            Some((profile.clone(), title, label.clone()))
         })
         .collect()
 }
@@ -193,12 +193,31 @@ pub fn open_pwa_window(
             );
         }
         let label_for_destroy = window_label.clone();
+        let win_for_focus = window.clone();
         window.on_window_event(move |event| {
-            if let tauri::WindowEvent::Destroyed = event {
-                let map = OPEN_PWA_WINDOWS.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()));
-                if let Ok(mut guard) = map.lock() {
-                    guard.remove(&label_for_destroy);
+            match event {
+                tauri::WindowEvent::Destroyed => {
+                    let map = OPEN_PWA_WINDOWS.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()));
+                    if let Ok(mut guard) = map.lock() {
+                        guard.remove(&label_for_destroy);
+                    }
                 }
+                tauri::WindowEvent::Focused(true) => {
+                    let current_url = win_for_focus.url().ok().map(|u| u.to_string());
+                    let profile = OPEN_PWA_WINDOWS
+                        .get()
+                        .and_then(|m| m.lock().ok())
+                        .and_then(|guard| guard.get(&label_for_destroy).and_then(|info| info.profile.clone()))
+                        .or_else(|| Some("default".to_string()));
+                    crate::help_chat::update_active_window_context(
+                        win_for_focus.app_handle(),
+                        "pwa",
+                        current_url,
+                        profile,
+                        Some(label_for_destroy.clone()),
+                    );
+                }
+                _ => {}
             }
         });
     }
@@ -962,7 +981,13 @@ fn handle_pwa_key_press(win: &tauri::WebviewWindow, event: &gdk::EventKey) -> gl
             .and_then(|m| m.lock().ok())
             .and_then(|guard| guard.get(win.label()).and_then(|info| info.profile.clone()))
             .or_else(|| Some("default".to_string()));
-        crate::help_chat::open_help_chat_window(win.app_handle(), "pwa", current_url, profile);
+        crate::help_chat::open_help_chat_window(
+            win.app_handle(),
+            "pwa",
+            current_url,
+            profile,
+            Some(win.label().to_string()),
+        );
         return glib::Propagation::Stop;
     }
 

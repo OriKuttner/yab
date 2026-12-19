@@ -210,6 +210,7 @@ pub fn run() {
             pwa::clear_pwa_storage,
             help_chat::get_help_context,
             help_chat::get_yab_help_text,
+            help_chat::get_default_system_prompt,
             help_chat::get_daphy_config,
             help_chat::save_daphy_config,
             help_chat::daphy_chat_completion,

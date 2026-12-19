@@ -18,7 +18,7 @@ impl Default for DaphyConfig {
             endpoint: "https://generativelanguage.googleapis.com/v1beta/openai/".to_string(),
             model: "gemini-3.5-flash".to_string(),
             api_key: String::new(),
-            system_prompt: "You are Daphy, a helpful AI assistant integrated into YAB browser. You can use the available browser tools to read pages, interact with elements, open/close tabs, and take screenshots.".to_string(),
+            system_prompt: "You are Daphy, a helpful female AI assistant integrated into Vector Browser. Always refer to yourself in the feminine form when speaking Hebrew. Current time: {{time}}. {{helpcontext}} Chat commands: /s (system prompt), /d (reset system prompt to default), /k (API settings), /reset (clear chat). Use browser tools to interact with pages, and call yab_get_docs if the user asks for full Vector Browser shortcuts, CLI flags, or MCP setup.".to_string(),
         }
     }
 }
@@ -28,6 +28,7 @@ pub struct HelpContext {
     pub mode: String, // "tab" or "pwa"
     pub url: Option<String>,
     pub profile: Option<String>,
+    pub tab_id: Option<String>,
     pub version: String,
 }
 
@@ -50,16 +51,42 @@ pub fn load_daphy_config_internal() -> DaphyConfig {
     DaphyConfig::default()
 }
 
-pub fn open_help_chat_window(
+pub fn update_active_window_context(
     app: &AppHandle,
     mode: &str,
     url: Option<String>,
     profile: Option<String>,
+    tab_id: Option<String>,
 ) {
     let ctx = HelpContext {
         mode: mode.to_string(),
         url,
         profile,
+        tab_id,
+        version: env!("CARGO_PKG_VERSION").to_string(),
+    };
+
+    if let Ok(mut guard) = HELP_CONTEXT.lock() {
+        *guard = Some(ctx.clone());
+    }
+
+    if let Some(win) = app.get_webview_window("help-chat") {
+        let _ = win.emit("help-context-updated", &ctx);
+    }
+}
+
+pub fn open_help_chat_window(
+    app: &AppHandle,
+    mode: &str,
+    url: Option<String>,
+    profile: Option<String>,
+    tab_id: Option<String>,
+) {
+    let ctx = HelpContext {
+        mode: mode.to_string(),
+        url,
+        profile,
+        tab_id,
         version: env!("CARGO_PKG_VERSION").to_string(),
     };
 
@@ -79,11 +106,12 @@ pub fn open_help_chat_window(
         "help-chat",
         WebviewUrl::App("index.html?mode=help".into()),
     )
-    .title("Help and Daphy agent")
+    .title("Daphy Vector browser agent")
     .inner_size(480.0, 660.0)
     .min_inner_size(360.0, 460.0)
     .resizable(true)
     .decorations(true)
+    .focused(true)
     .build();
 }
 
@@ -113,8 +141,14 @@ pub fn get_help_context() -> HelpContext {
         mode: "tab".to_string(),
         url: None,
         profile: None,
+        tab_id: None,
         version: env!("CARGO_PKG_VERSION").to_string(),
     }
+}
+
+#[tauri::command]
+pub fn get_default_system_prompt() -> String {
+    DaphyConfig::default().system_prompt
 }
 
 #[tauri::command]
@@ -133,13 +167,33 @@ pub fn save_daphy_config(config: DaphyConfig) -> Result<(), String> {
     Ok(())
 }
 
+fn log_daphy(msg: &str) {
+    use std::io::Write;
+    eprintln!("{}", msg);
+    if let Ok(mut f) = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open("/tmp/yab-daphy.log")
+    {
+        let _ = writeln!(f, "{}", msg);
+    }
+}
+
 #[tauri::command]
 pub async fn daphy_chat_completion(
     messages: Vec<Value>,
     tools: Option<Vec<Value>>,
 ) -> Result<Value, String> {
     let config = load_daphy_config_internal();
+    log_daphy(&format!(
+        "[Daphy] Requesting model={} endpoint={} messages={} tools={}",
+        config.model,
+        config.endpoint,
+        messages.len(),
+        tools.as_ref().map(|t| t.len()).unwrap_or(0)
+    ));
     if config.api_key.trim().is_empty() && !config.endpoint.contains("localhost") && !config.endpoint.contains("127.0.0.1") {
+        log_daphy("[Daphy] Error: API key is not configured");
         return Err("API key is not configured".to_string());
     }
 
@@ -157,27 +211,38 @@ pub async fn daphy_chat_completion(
         }
     }
 
-    let client = reqwest::Client::new();
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(30))
+        .build()
+        .map_err(|e| format!("Failed to build HTTP client: {}", e))?;
     let mut req = client.post(&url).json(&body);
     if !config.api_key.trim().is_empty() {
         req = req.bearer_auth(config.api_key.trim());
     }
 
-    let resp = req
-        .send()
-        .await
-        .map_err(|e| format!("Request failed: {}", e))?;
+    let resp = req.send().await.map_err(|e| {
+        let msg = format!("Request failed: {}", e);
+        log_daphy(&format!("[Daphy] {}", msg));
+        msg
+    })?;
 
     let status = resp.status();
-    let resp_text = resp
-        .text()
-        .await
-        .map_err(|e| format!("Failed to read response: {}", e))?;
+    let resp_text = resp.text().await.map_err(|e| {
+        let msg = format!("Failed to read response: {}", e);
+        log_daphy(&format!("[Daphy] {}", msg));
+        msg
+    })?;
+
+    log_daphy(&format!("[Daphy] Response status={} len={}", status, resp_text.len()));
 
     if !status.is_success() {
+        log_daphy(&format!("[Daphy] API error body: {}", resp_text));
         return Err(format!("API error ({}): {}", status, resp_text));
     }
 
-    serde_json::from_str::<Value>(&resp_text)
-        .map_err(|e| format!("Invalid JSON response: {}", e))
+    serde_json::from_str::<Value>(&resp_text).map_err(|e| {
+        let msg = format!("Invalid JSON response: {}", e);
+        log_daphy(&format!("[Daphy] {}", msg));
+        msg
+    })
 }
