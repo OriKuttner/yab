@@ -151,6 +151,41 @@ pub fn get_default_system_prompt() -> String {
     DaphyConfig::default().system_prompt
 }
 
+fn daphy_memory_path() -> Option<PathBuf> {
+    let home = std::env::var("HOME").ok()?;
+    Some(PathBuf::from(home).join(".config").join("yab").join("daphy_memory.json"))
+}
+
+#[tauri::command]
+pub fn get_daphy_memory() -> String {
+    let Some(path) = daphy_memory_path() else {
+        return "{}".to_string();
+    };
+    std::fs::read_to_string(&path).unwrap_or_else(|_| "{}".to_string())
+}
+
+#[tauri::command]
+pub fn save_daphy_memory(key: String, value: String) -> Result<String, String> {
+    let path = daphy_memory_path().ok_or("Could not resolve memory path")?;
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
+    }
+    let mut map: serde_json::Map<String, Value> = std::fs::read_to_string(&path)
+        .ok()
+        .and_then(|s| serde_json::from_str(&s).ok())
+        .unwrap_or_default();
+
+    if value.trim().is_empty() {
+        map.remove(&key);
+    } else {
+        map.insert(key.clone(), json!(value));
+    }
+
+    let json_str = serde_json::to_string_pretty(&map).map_err(|e| e.to_string())?;
+    std::fs::write(&path, &json_str).map_err(|e| e.to_string())?;
+    Ok(json_str)
+}
+
 #[tauri::command]
 pub fn get_daphy_config() -> DaphyConfig {
     load_daphy_config_internal()

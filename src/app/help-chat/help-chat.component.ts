@@ -374,6 +374,31 @@ export class HelpChatComponent implements OnInit {
             parameters: { type: "object", properties: {} },
           },
         },
+        {
+          type: "function",
+          function: {
+            name: "daphy_get_memory",
+            description:
+              "Retrieve saved user details and preferences (e.g. name, email, phone, address, role) to help fill out forms or personalize responses.",
+            parameters: { type: "object", properties: {} },
+          },
+        },
+        {
+          type: "function",
+          function: {
+            name: "daphy_save_memory",
+            description:
+              "Save or update a user detail or preference in local memory (e.g. name, email, phone, address, preferences). You may use this proactively whenever you learn useful information about the user that could help in future tasks or form filling, not only when explicitly asked.",
+            parameters: {
+              type: "object",
+              properties: {
+                key: { type: "string", description: "Memory key (e.g. full_name, email, phone, address)" },
+                value: { type: "string", description: "Value to save (empty string to delete)" },
+              },
+              required: ["key", "value"],
+            },
+          },
+        },
       ];
     } catch (e) {
       console.warn("Could not load MCP tools:", e);
@@ -381,6 +406,15 @@ export class HelpChatComponent implements OnInit {
   }
 
   private async callMcpTool(name: string, args: any): Promise<string> {
+    if (name === "daphy_get_memory") {
+      return await invoke<string>("get_daphy_memory").catch((e) => `Error: ${e}`);
+    }
+    if (name === "daphy_save_memory") {
+      return await invoke<string>("save_daphy_memory", {
+        key: args?.key || "",
+        value: args?.value ?? "",
+      }).catch((e) => `Error: ${e}`);
+    }
     if (name === "yab_get_docs") {
       const cliHelp = this.yabHelpText() || (await invoke<string>("get_yab_help_text").catch(() => ""));
       const ver = this.context().version || "unknown";
