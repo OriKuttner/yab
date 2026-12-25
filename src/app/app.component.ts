@@ -310,11 +310,12 @@ export class AppComponent {
         }
       });
       const namedTargetTabs = new Map<string, string>();
-      listen<string | { url: string; target?: string; background?: boolean }>("open-url-in-new-tab", async (event) => {
+      listen<string | { url: string; target?: string; background?: boolean; profile?: string }>("open-url-in-new-tab", async (event) => {
         const payload = event.payload;
         const url = typeof payload === "string" ? payload.trim() : payload?.url?.trim() || "";
         const target = typeof payload === "string" ? "_blank" : payload?.target?.trim() || "_blank";
         const inBackground = typeof payload === "object" && payload ? !!payload.background : false;
+        const profile = typeof payload === "object" && payload ? payload.profile?.trim() || undefined : undefined;
         if (!url) return;
 
         if (target.toLowerCase() !== "_blank" && !inBackground) {
@@ -329,12 +330,11 @@ export class AppComponent {
             }
             return;
           }
-          const newTabId = await this.createTab(url, false, undefined, inBackground);
+          const newTabId = await this.createTab(url, false, profile, inBackground);
           namedTargetTabs.set(target, newTabId);
           return;
         }
-
-        await this.createTab(url, false, undefined, inBackground);
+        await this.createTab(url, false, profile, inBackground);
       });
       listen<{ id: string; filename: string; path: string }>("download-started", (event) => {
         const { id, filename, path } = event.payload || {};

@@ -856,6 +856,17 @@ pub fn handle_gtk_key_press(app: &AppHandle, event: &gdk::EventKey) -> glib::Pro
         }
     }
 
+    // Ctrl + Super => Jump directly to the first (main) tab
+    let is_super = state.contains(gdk::ModifierType::SUPER_MASK);
+    if (is_ctrl && (keyval == keys::Super_L || keyval == keys::Super_R))
+        || (is_super && (keyval == keys::Control_L || keyval == keys::Control_R))
+    {
+        if let Some(overlay) = app.get_webview_window("overlay") {
+            let _ = overlay.emit("select-tab-index", 0usize);
+        }
+        return glib::Propagation::Stop;
+    }
+
     // Ctrl + Shift + R or Ctrl + F5 => Hard reload (bypass cache)
     if (is_ctrl && is_shift && matches(&[keys::r, keys::R], &[27]))
         || (is_ctrl && !is_alt && keyval == keys::F5)
@@ -1445,6 +1456,20 @@ pub(crate) fn build_error_page_html(failing_uri: &str, raw_error: &str, is_pwa: 
     )
 }
 
+static TAB_PROFILES: std::sync::OnceLock<std::sync::Mutex<std::collections::HashMap<String, String>>> =
+    std::sync::OnceLock::new();
+
+fn tab_profiles() -> &'static std::sync::Mutex<std::collections::HashMap<String, String>> {
+    TAB_PROFILES.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()))
+}
+
+fn normalize_profile(profile: Option<&str>) -> String {
+    match profile.map(str::trim) {
+        Some(p) if !p.is_empty() && p != "default" => p.to_string(),
+        _ => "default".to_string(),
+    }
+}
+
 #[tauri::command]
 pub fn open_tab(
     app: AppHandle,
@@ -1459,11 +1484,18 @@ pub fn open_tab(
         format!("tab-{}", tab_num)
     });
 
-    let parsed_url = if !url.starts_with("http://") && !url.starts_with("https://") {
+    let parsed_url = if !url.starts_with("http://")
+        && !url.starts_with("https://")
+        && !url.starts_with("file://")
+    {
         Url::parse(&format!("https://{}", url)).map_err(|e| e.to_string())?
     } else {
         Url::parse(&url).map_err(|e| e.to_string())?
     };
+
+    if let Ok(mut profiles) = tab_profiles().lock() {
+        profiles.insert(tab_id.clone(), normalize_profile(profile.as_deref()));
+    }
 
     crate::history::record_visit(parsed_url.as_str(), true);
 
@@ -1833,7 +1865,15 @@ pub fn open_tab(
         .initialization_script(RTL_SHIFT_ARROW_SCRIPT);
 
     if !profile_name.is_empty() && profile_name != "default" {
-        let profile_dir = crate::db::data_dir().join("profiles").join(&profile_name);
+        let profile_dir = if let Ok(home) = std::env::var("HOME") {
+            std::path::PathBuf::from(home)
+                .join(".config")
+                .join("yab")
+                .join("profiles")
+                .join(&profile_name)
+        } else {
+            crate::db::data_dir().join("profiles").join(&profile_name)
+        };
         let _ = std::fs::create_dir_all(&profile_dir);
         wv_builder = wv_builder.data_directory(profile_dir);
     }
@@ -2907,6 +2947,9 @@ pub fn close_tab(app: AppHandle, tab_id: String) -> Result<(), String> {
             *guard = None;
         }
     }
+    if let Ok(mut profiles) = tab_profiles().lock() {
+        profiles.remove(&tab_id);
+    }
     if let Some(wv) = app.get_webview(&tab_id) {
         wv.close().map_err(|e| e.to_string())?;
     }
@@ -2959,6 +3002,75 @@ pub fn switch_tab(app: AppHandle, tab_id: String) -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+pub fn open_or_focus_tab(
+    app: &AppHandle,
+    url: &str,
+    profile: Option<&str>,
+) -> Result<String, String> {
+    let target_url = if !url.starts_with("http://")
+        && !url.starts_with("https://")
+        && !url.starts_with("file://")
+    {
+        Url::parse(&format!("https://{}", url)).map_err(|e| e.to_string())?
+    } else {
+        Url::parse(url).map_err(|e| e.to_string())?
+    };
+
+    let target_profile = normalize_profile(profile);
+
+    let existing_tab_id = {
+        let profiles = tab_profiles().lock().ok();
+        app.webviews().into_iter().find_map(|(label, wv)| {
+            if !label.starts_with("tab-") {
+                return None;
+            }
+            let tab_profile = profiles
+                .as_ref()
+                .and_then(|map| map.get(&label).cloned())
+                .unwrap_or_else(|| "default".to_string());
+            if tab_profile != target_profile {
+                return None;
+            }
+            let current_url = wv.url().ok()?;
+            if current_url == target_url {
+                Some(label)
+            } else {
+                None
+            }
+        })
+    };
+
+    if let Some(tab_id) = existing_tab_id {
+        switch_tab(app.clone(), tab_id.clone())?;
+        if let Some(overlay) = app.get_webview_window("overlay") {
+            let _ = overlay.emit(
+                "switch-tab-request",
+                serde_json::json!({ "tabId": tab_id }),
+            );
+        }
+        return Ok(tab_id);
+    }
+
+    if let Some(overlay) = app.get_webview_window("overlay") {
+        let _ = overlay.emit(
+            "open-url-in-new-tab",
+            serde_json::json!({
+                "url": target_url.to_string(),
+                "profile": profile,
+            }),
+        );
+        return Ok(String::new());
+    }
+
+    open_tab(
+        app.clone(),
+        target_url.to_string(),
+        None,
+        profile.map(|s| s.to_string()),
+        Some(false),
+    )
 }
 
 #[tauri::command]

@@ -18,18 +18,127 @@ fn greet(name: &str) -> String {
     format!("Hello, {}! You've been greeted from Rust!", name)
 }
 
+struct CliOptions {
+    pwa_url: Option<String>,
+    tab_url: Option<String>,
+    custom_title: Option<String>,
+    dynamic_title: bool,
+    profile: Option<String>,
+}
+
+fn parse_cli_args(args: &[String]) -> CliOptions {
+    let mut opts = CliOptions {
+        pwa_url: None,
+        tab_url: None,
+        custom_title: None,
+        dynamic_title: false,
+        profile: None,
+    };
+
+    let mut i = 1;
+    while i < args.len() {
+        let arg = &args[i];
+        if let Some(url) = arg.strip_prefix("--pwa=") {
+            opts.pwa_url = Some(url.to_string());
+        } else if arg == "--pwa" && i + 1 < args.len() {
+            i += 1;
+            opts.pwa_url = Some(args[i].clone());
+        } else if let Some(t) = arg.strip_prefix("--title=") {
+            opts.custom_title = Some(t.to_string());
+        } else if arg == "--title" && i + 1 < args.len() {
+            i += 1;
+            opts.custom_title = Some(args[i].clone());
+        } else if arg == "--dynamic-title" {
+            opts.dynamic_title = true;
+        } else if let Some(p) = arg.strip_prefix("--profile=") {
+            opts.profile = Some(p.to_string());
+        } else if arg == "--profile" && i + 1 < args.len() {
+            i += 1;
+            opts.profile = Some(args[i].clone());
+        } else if !arg.starts_with('-') && opts.tab_url.is_none() {
+            opts.tab_url = Some(arg.clone());
+        }
+        i += 1;
+    }
+
+    opts
+}
+
+fn resolve_cli_url(raw: &str, cwd: Option<&std::path::Path>) -> String {
+    if raw.starts_with("http://") || raw.starts_with("https://") || raw.starts_with("file://") {
+        return raw.to_string();
+    }
+
+    let raw_path = std::path::Path::new(raw);
+    let abs_path = if raw_path.is_absolute() {
+        raw_path.to_path_buf()
+    } else if let Some(dir) = cwd {
+        dir.join(raw_path)
+    } else {
+        raw_path.to_path_buf()
+    };
+
+    let looks_like_path =
+        raw.starts_with('/') || raw.starts_with("./") || raw.starts_with("../");
+
+    if abs_path.exists() || looks_like_path {
+        let canonical = std::fs::canonicalize(&abs_path).unwrap_or(abs_path);
+        return url::Url::from_file_path(&canonical)
+            .map(|u| u.to_string())
+            .unwrap_or_else(|_| format!("file://{}", canonical.display()));
+    }
+
+    raw.to_string()
+}
+
+fn focus_or_create_main_window(app: &tauri::AppHandle) -> bool {
+    if let Some(main_window) = app.get_window("main") {
+        let _ = main_window.unminimize();
+        let _ = main_window.show();
+        let _ = main_window.set_focus();
+        if let Some(overlay) = app.get_webview_window("overlay") {
+            let _ = overlay.show();
+            let _ = overlay.set_focus();
+        }
+        false
+    } else {
+        let _ = create_main_browser_windows(app);
+        true
+    }
+}
+
+fn schedule_open_or_focus_tab(
+    app: &tauri::AppHandle,
+    resolved_url: String,
+    profile: Option<String>,
+    delay_ms: u64,
+) {
+    if delay_ms == 0 {
+        let _ = tabs::open_or_focus_tab(app, &resolved_url, profile.as_deref());
+        return;
+    }
+    let app_handle = app.clone();
+    std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(delay_ms));
+        let app_for_main = app_handle.clone();
+        let _ = app_handle.run_on_main_thread(move || {
+            let _ = tabs::open_or_focus_tab(&app_for_main, &resolved_url, profile.as_deref());
+        });
+    });
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     let cli_args: Vec<String> = std::env::args().collect();
     if cli_args.iter().any(|a| a == "--help" || a == "-h") {
         println!(
             "yab - Yet Another Browser\n\n\
-             Usage: yab [OPTIONS]\n\n\
+             Usage: yab [OPTIONS] [URL_OR_FILE]\n\n\
              Options:\n  \
                --pwa <URL>          Open URL in PWA mode (skips main browser windows)\n  \
                --title <TITLE>      Set custom window title for PWA mode\n  \
                --dynamic-title      Allow page title changes when --title is set\n  \
-               --profile <PROFILE>  Set profile name for PWA mode\n  \
+               --profile <PROFILE>  Set profile name for tab or PWA mode\n  \
                -h, --help           Show this help message and exit\n\n{}",
             mcp::MCP_HELP_TEXT
         );
@@ -37,95 +146,48 @@ pub fn run() {
     }
 
     tauri::Builder::default()
-        .plugin(tauri_plugin_single_instance::init(|app, argv, _cwd| {
-            // Check if invoked with --pwa
-            let mut pwa_url = None;
-            let mut custom_title = None;
-            let mut dynamic_title = false;
-            let mut profile = None;
-            let mut i = 0;
-            while i < argv.len() {
-                let arg = &argv[i];
-                if let Some(url) = arg.strip_prefix("--pwa=") {
-                    pwa_url = Some(url.to_string());
-                } else if arg == "--pwa" && i + 1 < argv.len() {
-                    i += 1;
-                    pwa_url = Some(argv[i].clone());
-                } else if let Some(t) = arg.strip_prefix("--title=") {
-                    custom_title = Some(t.to_string());
-                } else if arg == "--title" && i + 1 < argv.len() {
-                    i += 1;
-                    custom_title = Some(argv[i].clone());
-                } else if arg == "--dynamic-title" {
-                    dynamic_title = true;
-                } else if let Some(p) = arg.strip_prefix("--profile=") {
-                    profile = Some(p.to_string());
-                } else if arg == "--profile" && i + 1 < argv.len() {
-                    i += 1;
-                    profile = Some(argv[i].clone());
-                }
-                i += 1;
-            }
+        .plugin(tauri_plugin_single_instance::init(|app, argv, cwd| {
+            let app_handle = app.clone();
+            let _ = app.run_on_main_thread(move || {
+                let opts = parse_cli_args(&argv);
 
-            if let Some(url) = pwa_url {
-                let _ = pwa::open_pwa_window(app, &url, custom_title.as_deref(), dynamic_title, profile.as_deref());
-            } else {
-                if let Some(main_window) = app.get_window("main") {
-                    let _ = main_window.unminimize();
-                    let _ = main_window.show();
-                    let _ = main_window.set_focus();
-                    if let Some(overlay) = app.get_webview_window("overlay") {
-                        let _ = overlay.show();
-                        let _ = overlay.set_focus();
-                    }
+                if let Some(url) = opts.pwa_url {
+                    let _ = pwa::open_pwa_window(
+                        &app_handle,
+                        &url,
+                        opts.custom_title.as_deref(),
+                        opts.dynamic_title,
+                        opts.profile.as_deref(),
+                    );
+                } else if let Some(raw_url) = opts.tab_url {
+                    let newly_created = focus_or_create_main_window(&app_handle);
+                    let resolved = resolve_cli_url(&raw_url, Some(std::path::Path::new(&cwd)));
+                    schedule_open_or_focus_tab(
+                        &app_handle,
+                        resolved,
+                        opts.profile,
+                        if newly_created { 600 } else { 0 },
+                    );
                 } else {
-                    let _ = create_main_browser_windows(app);
+                    focus_or_create_main_window(&app_handle);
                 }
-            }
+            });
         }))
         .plugin(tauri_plugin_opener::init())
         .setup(|app| {
-            // Check if initial startup requested a PWA window
             let args: Vec<String> = std::env::args().collect();
-            let mut startup_pwa = None;
-            let mut startup_title = None;
-            let mut startup_dynamic_title = false;
-            let mut startup_profile = None;
-
-            let mut i = 0;
-            while i < args.len() {
-                let arg = &args[i];
-                if let Some(url) = arg.strip_prefix("--pwa=") {
-                    startup_pwa = Some(url.to_string());
-                } else if arg == "--pwa" && i + 1 < args.len() {
-                    i += 1;
-                    startup_pwa = Some(args[i].clone());
-                } else if let Some(t) = arg.strip_prefix("--title=") {
-                    startup_title = Some(t.to_string());
-                } else if arg == "--title" && i + 1 < args.len() {
-                    i += 1;
-                    startup_title = Some(args[i].clone());
-                } else if arg == "--dynamic-title" {
-                    startup_dynamic_title = true;
-                } else if let Some(p) = arg.strip_prefix("--profile=") {
-                    startup_profile = Some(p.to_string());
-                } else if arg == "--profile" && i + 1 < args.len() {
-                    i += 1;
-                    startup_profile = Some(args[i].clone());
-                }
-                i += 1;
-            }
+            let opts = parse_cli_args(&args);
 
             init_exe_fingerprint();
 
             // If launched in PWA mode, ONLY open PWA window and skip main browser windows
-            if let Some(url) = startup_pwa {
+            if let Some(url) = opts.pwa_url {
                 let _ = pwa::open_pwa_window(
                     app.handle(),
                     &url,
-                    startup_title.as_deref(),
-                    startup_dynamic_title,
-                    startup_profile.as_deref(),
+                    opts.custom_title.as_deref(),
+                    opts.dynamic_title,
+                    opts.profile.as_deref(),
                 );
                 let _ = pwa::restore_open_pwa_windows_after_restart(app.handle());
                 // Start native MCP server on port 3567
@@ -134,8 +196,23 @@ pub fn run() {
             }
 
             let restored_pwas = pwa::restore_open_pwa_windows_after_restart(app.handle());
-            if !restored_pwas {
-                create_main_browser_windows(app.handle())?;
+            let mut newly_created_main = false;
+            if !restored_pwas || opts.tab_url.is_some() {
+                if app.get_window("main").is_none() {
+                    create_main_browser_windows(app.handle())?;
+                    newly_created_main = true;
+                }
+            }
+
+            if let Some(raw_url) = opts.tab_url {
+                let cwd = std::env::current_dir().ok();
+                let resolved = resolve_cli_url(&raw_url, cwd.as_deref());
+                schedule_open_or_focus_tab(
+                    app.handle(),
+                    resolved,
+                    opts.profile,
+                    if newly_created_main { 600 } else { 0 },
+                );
             }
 
             // Start native MCP server on port 3567
