@@ -1,0 +1,131 @@
+# Pure OmniFlux Web Push + SSE Server using Redis and stdlib/node.of
+
+include "stdlib/node.of"
+include "stdlib/network.of"
+
+# Global state
+redis_url = "redis://127.0.0.1:6379"
+pubsub_channel = "webpush:events"
+
+redis_client = null
+redis_sub = null
+crypto_mod = null
+sse_clients = {}
+
+define task on_redis_error(err) {
+    print("Redis error:", err)
+}
+
+define task on_redis_message(channel, message) {
+    json_mod = node_get(globalThis, "JSON")
+    data = node_call(json_mod, "parse", [message])
+    devid = data.devid
+
+    client_res = node_get(sse_clients, devid)
+    if client_res != null {
+        event_type = data.type || "webpush"
+        event_payload = "event: " + event_type + "\ndata: " + message + "\n\n"
+        node_call(client_res, "write", [event_payload])
+    }
+}
+
+POST "/register" (req, res) {
+    body = http_read_body_json(req)
+    devid = body.devid
+    if !devid {
+        http_send_json(res, 400, { error: "Missing devid" })
+        return
+    }
+
+    id = node_call(crypto_mod, "randomUUID", [])
+    json_mod = node_get(globalThis, "JSON")
+    record = node_call(json_mod, "stringify", [{ id: id, devid: devid }])
+    node_call(redis_client, "set", ["sub:" + id, record])
+
+    http_send_json(res, 201, {
+        id: id,
+        endpoint: "/push/" + id
+    })
+}
+
+POST "/push/:id" (req, res) {
+    sub_id = req.params.id
+    raw_sub = node_call(redis_client, "get", ["sub:" + sub_id])
+    if !raw_sub {
+        http_send_json(res, 404, { error: "Subscription not found" })
+        return
+    }
+
+    json_mod = node_get(globalThis, "JSON")
+    sub_data = node_call(json_mod, "parse", [raw_sub])
+    devid = sub_data.devid
+
+    consumers = node_use("stream/consumers")
+    raw_buf = node_call(consumers, "buffer", [req])
+    base64_payload = node_call(raw_buf, "toString", ["base64"])
+
+    event_data = node_call(json_mod, "stringify", [{
+        devid: devid,
+        subId: sub_id,
+        payload: base64_payload
+    }])
+
+    node_call(redis_client, "publish", [pubsub_channel, event_data])
+    http_send_json(res, 202, { status: "published", subId: sub_id })
+}
+
+POST "/cmd/:devid" (req, res) {
+    proc = node_get(globalThis, "process")
+    expected_key = proc.env.VECTOR_API_KEY || "office_manager_secure_key_2026"
+    req_key = req.headers["x-api-key"]
+    if req_key != expected_key {
+        http_send_json(res, 401, { error: "Unauthorized" })
+        return
+    }
+
+    devid = req.params.devid
+    cmd_body = http_read_body_json(req)
+    json_mod = node_get(globalThis, "JSON")
+    event_data = node_call(json_mod, "stringify", [{
+        type: "vector_cmd",
+        devid: devid,
+        cmd: cmd_body
+    }])
+
+    node_call(redis_client, "publish", [pubsub_channel, event_data])
+    http_send_json(res, 202, { status: "dispatched", devid: devid })
+}
+
+GET "/events/:devid" (req, res) {
+    devid = req.params.devid
+    if !devid {
+        http_send_json(res, 400, { error: "Missing devid" })
+        return
+    }
+
+    node_call(res, "writeHead", [200, {
+        "Content-Type": "text/event-stream",
+        "Cache-Control": "no-cache",
+        "Connection": "keep-alive"
+    }])
+
+    node_call(res, "write", [": connected\n\n"])
+    node_set(sse_clients, devid, res)
+}
+
+on start {
+    crypto_mod = node_use("crypto")
+    Redis = node_use("ioredis")
+
+    redis_client = node_new(Redis, [redis_url])
+    redis_sub = node_new(Redis, [redis_url])
+
+    node_on(redis_client, "error", "on_redis_error")
+    node_on(redis_sub, "error", "on_redis_error")
+    node_on(redis_sub, "message", "on_redis_message")
+
+    node_call(redis_sub, "subscribe", [pubsub_channel])
+    print("OmniFlux Web Push + SSE server starting on port 3000")
+}
+
+listen on port 3000
