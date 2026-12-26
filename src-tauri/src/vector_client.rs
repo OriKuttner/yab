@@ -391,6 +391,137 @@ async fn execute_legacy_command(cmd_data: &Value, cfg: &VectorClientConfig) -> V
     }
 }
 
+async fn execute_mcp_sse_rpc(url: &str, method: &str, params: Value, timeout_ms: u64) -> Result<Value, String> {
+    use futures_util::StreamExt;
+
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_millis(timeout_ms))
+        .build()
+        .map_err(|e| e.to_string())?;
+
+    let sse_resp = client.get(url).send().await.map_err(|e| format!("MCP SSE connect failed: {}", e))?;
+    if !sse_resp.status().is_success() {
+        return Err(format!("MCP SSE HTTP {}", sse_resp.status()));
+    }
+
+    let mut stream = sse_resp.bytes_stream();
+    let mut buffer = String::new();
+    let mut post_url: Option<String> = None;
+
+    let base_origin = if let Some(idx) = url.find("://") {
+        let rest = &url[idx + 3..];
+        if let Some(slash) = rest.find('/') {
+            &url[..idx + 3 + slash]
+        } else {
+            url
+        }
+    } else {
+        url
+    };
+
+    let deadline = tokio::time::Instant::now() + Duration::from_millis(timeout_ms);
+
+    // 1. Read SSE until we get the `endpoint` event
+    while post_url.is_none() {
+        let chunk_res = tokio::time::timeout_at(deadline, stream.next())
+            .await
+            .map_err(|_| "MCP SSE timeout waiting for endpoint".to_string())?;
+        let Some(chunk) = chunk_res else {
+            return Err("MCP SSE stream closed before endpoint".to_string());
+        };
+        let bytes = chunk.map_err(|e| format!("MCP SSE read error: {}", e))?;
+        buffer.push_str(&String::from_utf8_lossy(&bytes));
+
+        while let Some(pos) = buffer.find("\n\n") {
+            let event_block = buffer[..pos].to_string();
+            buffer = buffer[pos + 2..].to_string();
+            let mut is_endpoint = false;
+            let mut data_line = String::new();
+            for line in event_block.lines() {
+                let line = line.trim_end_matches('\r');
+                if line == "event: endpoint" {
+                    is_endpoint = true;
+                } else if let Some(d) = line.strip_prefix("data:") {
+                    data_line = d.trim().to_string();
+                }
+            }
+            if is_endpoint && !data_line.is_empty() {
+                let resolved = if data_line.starts_with("http://") || data_line.starts_with("https://") {
+                    data_line
+                } else if data_line.starts_with('/') {
+                    format!("{}{}", base_origin, data_line)
+                } else {
+                    format!("{}/{}", base_origin, data_line)
+                };
+                post_url = Some(resolved);
+                break;
+            }
+        }
+    }
+
+    let post_url = post_url.unwrap();
+    let rpc_body = json!({
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": method,
+        "params": params
+    });
+
+    let post_resp = client
+        .post(&post_url)
+        .json(&rpc_body)
+        .send()
+        .await
+        .map_err(|e| format!("MCP RPC POST failed: {}", e))?;
+
+    let status = post_resp.status();
+    let post_text = post_resp.text().await.unwrap_or_default();
+    if !status.is_success() {
+        return Err(format!("MCP RPC HTTP {}: {}", status, post_text));
+    }
+    if !post_text.trim().is_empty() {
+        if let Ok(json_resp) = serde_json::from_str::<Value>(&post_text) {
+            if json_resp.get("result").is_some() || json_resp.get("error").is_some() {
+                if let Some(err) = json_resp.get("error") {
+                    return Err(format!("MCP RPC error: {}", err));
+                }
+                return Ok(json_resp.get("result").cloned().unwrap_or(Value::Null));
+            }
+        }
+    }
+
+    // 2. Wait for the JSON-RPC response on the SSE stream
+    loop {
+        while let Some(pos) = buffer.find("\n\n") {
+            let event_block = buffer[..pos].to_string();
+            buffer = buffer[pos + 2..].to_string();
+            for line in event_block.lines() {
+                let line = line.trim_end_matches('\r');
+                if let Some(d) = line.strip_prefix("data:") {
+                    let data_str = d.trim();
+                    if let Ok(json_resp) = serde_json::from_str::<Value>(data_str) {
+                        if json_resp.get("id").and_then(|v| v.as_i64()) == Some(1) {
+                            if let Some(err) = json_resp.get("error") {
+                                return Err(format!("MCP RPC error: {}", err));
+                            }
+                            return Ok(json_resp.get("result").cloned().unwrap_or(Value::Null));
+                        }
+                    }
+                }
+            }
+        }
+
+        let chunk_res = tokio::time::timeout_at(deadline, stream.next())
+            .await
+            .map_err(|_| "MCP SSE timeout waiting for RPC response".to_string())?;
+        let Some(chunk) = chunk_res else {
+            return Err("MCP SSE stream closed before RPC response".to_string());
+        };
+        let bytes = chunk.map_err(|e| format!("MCP SSE read error: {}", e))?;
+        buffer.push_str(&String::from_utf8_lossy(&bytes));
+    }
+}
+
 async fn execute_desktop_tool_call(tool_call: &Value, cfg: &VectorClientConfig) -> Value {
     let request_id = tool_call
         .get("request_id")
@@ -402,11 +533,18 @@ async fn execute_desktop_tool_call(tool_call: &Value, cfg: &VectorClientConfig) 
         .or_else(|| tool_call.get("name"))
         .and_then(|v| v.as_str())
         .unwrap_or("");
-    let args = tool_call
+    let raw_args = tool_call
         .get("args")
         .or_else(|| tool_call.get("arguments"))
+        .or_else(|| tool_call.get("params"))
+        .or_else(|| tool_call.get("parameters"))
+        .or_else(|| tool_call.get("input"))
         .cloned()
-        .unwrap_or_else(|| json!({}));
+        .unwrap_or_else(|| tool_call.clone());
+    let args = match raw_args {
+        Value::String(ref s) => serde_json::from_str::<Value>(s).unwrap_or_else(|_| json!({})),
+        other => other,
+    };
 
     let tool_name = match raw_name {
         "view_file" | "read" => "read_file",
@@ -436,24 +574,31 @@ async fn execute_desktop_tool_call(tool_call: &Value, cfg: &VectorClientConfig) 
             let target = args
                 .get("path")
                 .or_else(|| args.get("file_path"))
+                .or_else(|| args.get("AbsolutePath"))
+                .or_else(|| args.get("target_file"))
+                .or_else(|| args.get("file"))
                 .and_then(|v| v.as_str())
                 .unwrap_or("");
-            is_path_allowed(target, cfg).and_then(|path| {
-                let content = std::fs::read_to_string(&path).map_err(|e| e.to_string())?;
-                let start = args.get("start_line").and_then(|v| v.as_u64()).map(|n| n.saturating_sub(1) as usize);
-                let end = args.get("end_line").and_then(|v| v.as_u64()).map(|n| n as usize);
-                let sliced = match (start, end) {
-                    (Some(s), Some(e)) => content
-                        .lines()
-                        .skip(s)
-                        .take(e.saturating_sub(s))
-                        .collect::<Vec<_>>()
-                        .join("\n"),
-                    (Some(s), None) => content.lines().skip(s).collect::<Vec<_>>().join("\n"),
-                    _ => content,
-                };
-                Ok(json!({ "content": sliced }))
-            })
+            if target.trim().is_empty() {
+                Err("Missing required 'path' parameter".to_string())
+            } else {
+                is_path_allowed(target, cfg).and_then(|path| {
+                    let content = std::fs::read_to_string(&path).map_err(|e| e.to_string())?;
+                    let start = args.get("start_line").and_then(|v| v.as_u64()).map(|n| n.saturating_sub(1) as usize);
+                    let end = args.get("end_line").and_then(|v| v.as_u64()).map(|n| n as usize);
+                    let sliced = match (start, end) {
+                        (Some(s), Some(e)) => content
+                            .lines()
+                            .skip(s)
+                            .take(e.saturating_sub(s))
+                            .collect::<Vec<_>>()
+                            .join("\n"),
+                        (Some(s), None) => content.lines().skip(s).collect::<Vec<_>>().join("\n"),
+                        _ => content,
+                    };
+                    Ok(json!({ "content": sliced }))
+                })
+            }
         }
         "write_file" => {
             let target = args
@@ -553,9 +698,20 @@ async fn execute_desktop_tool_call(tool_call: &Value, cfg: &VectorClientConfig) 
             }
         }
         "run_command" => {
-            let cmd = args.get("command").and_then(|v| v.as_str()).unwrap_or("");
-            let cwd = args.get("cwd").and_then(|v| v.as_str()).unwrap_or(".");
-            if let Err(e) = is_command_safe(cmd) {
+            let cmd = args
+                .get("command")
+                .or_else(|| args.get("CommandLine"))
+                .or_else(|| args.get("cmd"))
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
+            let cwd = args
+                .get("cwd")
+                .or_else(|| args.get("Cwd"))
+                .and_then(|v| v.as_str())
+                .unwrap_or(".");
+            if cmd.trim().is_empty() {
+                Err("Missing required 'command' parameter".to_string())
+            } else if let Err(e) = is_command_safe(cmd) {
                 Err(e)
             } else {
                 match is_path_allowed(cwd, cfg) {
@@ -612,6 +768,17 @@ async fn execute_desktop_tool_call(tool_call: &Value, cfg: &VectorClientConfig) 
                 }
                 Ok(json!({ "rows": results }))
             })
+        }
+        "mcp_rpc" => {
+            let url = args.get("url").and_then(|v| v.as_str()).unwrap_or("");
+            let method = args.get("method").and_then(|v| v.as_str()).unwrap_or("");
+            let params = args.get("params").cloned().unwrap_or_else(|| json!({}));
+            let timeout_ms = args.get("timeoutMs").and_then(|v| v.as_u64()).unwrap_or(15000);
+            if url.is_empty() || method.is_empty() {
+                Err("Missing required 'url' or 'method' parameter".to_string())
+            } else {
+                execute_mcp_sse_rpc(url, method, params, timeout_ms).await
+            }
         }
         other => Err(format!("Unsupported tool: {}", other)),
     };
