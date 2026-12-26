@@ -12,6 +12,7 @@ pub mod pwa;
 pub mod settings;
 pub mod tabs;
 pub mod webpush;
+pub mod vector_client;
 
 // Learn more about Tauri commands at https://tauri.app/develop/calling-rust/
 #[tauri::command]
@@ -185,6 +186,10 @@ pub fn run() {
             app.manage(wp_state.clone());
             webpush::start_sse_listener(app.handle().clone(), wp_state);
 
+            let vc_state = vector_client::VectorClientState::new();
+            app.manage(vc_state.clone());
+            vector_client::start_vector_client(vc_state);
+
             // If launched in PWA mode, ONLY open PWA window and skip main browser windows
             if let Some(url) = opts.pwa_url {
                 let _ = pwa::open_pwa_window(
@@ -228,6 +233,9 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             greet,
             webpush::webpush_subscribe,
+            vector_client::get_vector_client_status,
+            vector_client::get_vector_client_config,
+            vector_client::save_vector_client_config,
             tabs::open_tab,
             tabs::open_downloaded_file,
             tabs::show_in_folder,
