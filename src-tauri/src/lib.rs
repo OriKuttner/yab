@@ -11,6 +11,7 @@ pub mod mcp;
 pub mod pwa;
 pub mod settings;
 pub mod tabs;
+pub mod webpush;
 
 // Learn more about Tauri commands at https://tauri.app/develop/calling-rust/
 #[tauri::command]
@@ -180,6 +181,10 @@ pub fn run() {
 
             init_exe_fingerprint();
 
+            let wp_state = webpush::WebPushState::init(app.handle());
+            app.manage(wp_state.clone());
+            webpush::start_sse_listener(app.handle().clone(), wp_state);
+
             // If launched in PWA mode, ONLY open PWA window and skip main browser windows
             if let Some(url) = opts.pwa_url {
                 let _ = pwa::open_pwa_window(
@@ -222,6 +227,7 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             greet,
+            webpush::webpush_subscribe,
             tabs::open_tab,
             tabs::open_downloaded_file,
             tabs::show_in_folder,

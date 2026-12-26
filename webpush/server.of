@@ -42,9 +42,12 @@ POST "/register" (req, res) {
     record = node_call(json_mod, "stringify", [{ id: id, devid: devid }])
     node_call(redis_client, "set", ["sub:" + id, record])
 
+    proc = node_get(globalThis, "process")
+    base_url = proc.env.PUBLIC_URL || "https://vector.heliconbooks.com/relay"
+
     http_send_json(res, 201, {
         id: id,
-        endpoint: "/push/" + id
+        endpoint: base_url + "/push/" + id
     })
 }
 
@@ -125,7 +128,7 @@ on start {
     node_on(redis_sub, "message", "on_redis_message")
 
     node_call(redis_sub, "subscribe", [pubsub_channel])
-    print("OmniFlux Web Push + SSE server starting on port 3000")
+    print("OmniFlux Web Push + SSE server starting on port 3456")
 }
 
-listen on port 3000
+listen on port 3456

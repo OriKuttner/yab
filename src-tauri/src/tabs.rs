@@ -2241,6 +2241,15 @@ pub fn open_tab(
                     &[],
                 );
                 ucm.add_script(&pwa_script);
+                let webpush_script = UserScript::new(
+                    crate::webpush::WEBPUSH_POLYFILL_SCRIPT,
+                    UserContentInjectedFrames::AllFrames,
+                    UserScriptInjectionTime::Start,
+                    &[],
+                    &[],
+                );
+                ucm.add_script(&webpush_script);
+                crate::webpush::setup_webpush_bridge(&ucm, app_handle.clone(), wv.clone());
                 crate::pwa::setup_clipboard_bridge(&ucm, None);
                 crate::pwa::setup_editor_shortcuts(&ucm);
             }

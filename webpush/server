@@ -37712,14 +37712,19 @@ app.post("/register", async (req2, res) => {
     await node_call(redis_client, "set", ["sub:" + id, record]);
     //! OF_LINE: server.of:43
     //! OF_LINE: server.of:44
+    proc = await node_get(globalThis, "process");
+    //! OF_LINE: server.of:45
+    base_url = proc.env.PUBLIC_URL || "https://vector.heliconbooks.com/relay";
+    //! OF_LINE: server.of:46
+    //! OF_LINE: server.of:47
     await http_send_json(res, 201, {
-      //! OF_LINE: server.of:45
+      //! OF_LINE: server.of:48
       id,
-      //! OF_LINE: server.of:46
-      endpoint: "/push/" + id
-      //! OF_LINE: server.of:47
+      //! OF_LINE: server.of:49
+      endpoint: base_url + "/push/" + id
+      //! OF_LINE: server.of:50
     });
-    //! OF_LINE: server.of:48
+    //! OF_LINE: server.of:51
   } catch (err) {
     if (typeof next === "function") {
       next(err);
@@ -37731,53 +37736,53 @@ app.post("/register", async (req2, res) => {
     }
   }
 });
-//! OF_LINE: server.of:49
-//! OF_LINE: server.of:50
+//! OF_LINE: server.of:52
+//! OF_LINE: server.of:53
 app.post("/push/:id", async (req2, res) => {
   try {
-    //! OF_LINE: server.of:51
+    //! OF_LINE: server.of:54
     sub_id = req2.params.id;
-    //! OF_LINE: server.of:52
+    //! OF_LINE: server.of:55
     raw_sub = await node_call(redis_client, "get", ["sub:" + sub_id]);
-    //! OF_LINE: server.of:53
+    //! OF_LINE: server.of:56
     if (!raw_sub) {
-      //! OF_LINE: server.of:54
+      //! OF_LINE: server.of:57
       await http_send_json(res, 404, { error: "Subscription not found" });
-      //! OF_LINE: server.of:55
+      //! OF_LINE: server.of:58
       return;
-      //! OF_LINE: server.of:56
+      //! OF_LINE: server.of:59
     }
-    //! OF_LINE: server.of:57
-    //! OF_LINE: server.of:58
-    json_mod = await node_get(globalThis, "JSON");
-    //! OF_LINE: server.of:59
-    sub_data = await node_call(json_mod, "parse", [raw_sub]);
     //! OF_LINE: server.of:60
-    devid = sub_data.devid;
     //! OF_LINE: server.of:61
+    json_mod = await node_get(globalThis, "JSON");
     //! OF_LINE: server.of:62
-    consumers = await node_use("stream/consumers");
+    sub_data = await node_call(json_mod, "parse", [raw_sub]);
     //! OF_LINE: server.of:63
-    raw_buf = await node_call(consumers, "buffer", [req2]);
+    devid = sub_data.devid;
     //! OF_LINE: server.of:64
-    base64_payload = await node_call(raw_buf, "toString", ["base64"]);
     //! OF_LINE: server.of:65
+    consumers = await node_use("stream/consumers");
     //! OF_LINE: server.of:66
+    raw_buf = await node_call(consumers, "buffer", [req2]);
+    //! OF_LINE: server.of:67
+    base64_payload = await node_call(raw_buf, "toString", ["base64"]);
+    //! OF_LINE: server.of:68
+    //! OF_LINE: server.of:69
     event_data = await node_call(json_mod, "stringify", [{
-      //! OF_LINE: server.of:67
-      devid,
-      //! OF_LINE: server.of:68
-      subId: sub_id,
-      //! OF_LINE: server.of:69
-      payload: base64_payload
       //! OF_LINE: server.of:70
+      devid,
+      //! OF_LINE: server.of:71
+      subId: sub_id,
+      //! OF_LINE: server.of:72
+      payload: base64_payload
+      //! OF_LINE: server.of:73
     }]);
-    //! OF_LINE: server.of:71
-    //! OF_LINE: server.of:72
-    await node_call(redis_client, "publish", [pubsub_channel, event_data]);
-    //! OF_LINE: server.of:73
-    await http_send_json(res, 202, { status: "published", subId: sub_id });
     //! OF_LINE: server.of:74
+    //! OF_LINE: server.of:75
+    await node_call(redis_client, "publish", [pubsub_channel, event_data]);
+    //! OF_LINE: server.of:76
+    await http_send_json(res, 202, { status: "published", subId: sub_id });
+    //! OF_LINE: server.of:77
   } catch (err) {
     if (typeof next === "function") {
       next(err);
@@ -37789,47 +37794,47 @@ app.post("/push/:id", async (req2, res) => {
     }
   }
 });
-//! OF_LINE: server.of:75
-//! OF_LINE: server.of:76
+//! OF_LINE: server.of:78
+//! OF_LINE: server.of:79
 app.post("/cmd/:devid", async (req2, res) => {
   try {
-    //! OF_LINE: server.of:77
-    proc = await node_get(globalThis, "process");
-    //! OF_LINE: server.of:78
-    expected_key = proc.env.VECTOR_API_KEY || "office_manager_secure_key_2026";
-    //! OF_LINE: server.of:79
-    req_key = req2.headers["x-api-key"];
     //! OF_LINE: server.of:80
+    proc = await node_get(globalThis, "process");
+    //! OF_LINE: server.of:81
+    expected_key = proc.env.VECTOR_API_KEY || "office_manager_secure_key_2026";
+    //! OF_LINE: server.of:82
+    req_key = req2.headers["x-api-key"];
+    //! OF_LINE: server.of:83
     if (req_key != expected_key) {
-      //! OF_LINE: server.of:81
+      //! OF_LINE: server.of:84
       await http_send_json(res, 401, { error: "Unauthorized" });
-      //! OF_LINE: server.of:82
+      //! OF_LINE: server.of:85
       return;
-      //! OF_LINE: server.of:83
+      //! OF_LINE: server.of:86
     }
-    //! OF_LINE: server.of:84
-    //! OF_LINE: server.of:85
-    devid = req2.params.devid;
-    //! OF_LINE: server.of:86
-    cmd_body = await http_read_body_json(req2);
     //! OF_LINE: server.of:87
-    json_mod = await node_get(globalThis, "JSON");
     //! OF_LINE: server.of:88
+    devid = req2.params.devid;
+    //! OF_LINE: server.of:89
+    cmd_body = await http_read_body_json(req2);
+    //! OF_LINE: server.of:90
+    json_mod = await node_get(globalThis, "JSON");
+    //! OF_LINE: server.of:91
     event_data = await node_call(json_mod, "stringify", [{
-      //! OF_LINE: server.of:89
-      type: "vector_cmd",
-      //! OF_LINE: server.of:90
-      devid,
-      //! OF_LINE: server.of:91
-      cmd: cmd_body
       //! OF_LINE: server.of:92
+      type: "vector_cmd",
+      //! OF_LINE: server.of:93
+      devid,
+      //! OF_LINE: server.of:94
+      cmd: cmd_body
+      //! OF_LINE: server.of:95
     }]);
-    //! OF_LINE: server.of:93
-    //! OF_LINE: server.of:94
-    await node_call(redis_client, "publish", [pubsub_channel, event_data]);
-    //! OF_LINE: server.of:95
-    await http_send_json(res, 202, { status: "dispatched", devid });
     //! OF_LINE: server.of:96
+    //! OF_LINE: server.of:97
+    await node_call(redis_client, "publish", [pubsub_channel, event_data]);
+    //! OF_LINE: server.of:98
+    await http_send_json(res, 202, { status: "dispatched", devid });
+    //! OF_LINE: server.of:99
   } catch (err) {
     if (typeof next === "function") {
       next(err);
@@ -37841,37 +37846,37 @@ app.post("/cmd/:devid", async (req2, res) => {
     }
   }
 });
-//! OF_LINE: server.of:97
-//! OF_LINE: server.of:98
+//! OF_LINE: server.of:100
+//! OF_LINE: server.of:101
 app.get("/events/:devid", async (req2, res) => {
   try {
-    //! OF_LINE: server.of:99
+    //! OF_LINE: server.of:102
     devid = req2.params.devid;
-    //! OF_LINE: server.of:100
+    //! OF_LINE: server.of:103
     if (!devid) {
-      //! OF_LINE: server.of:101
+      //! OF_LINE: server.of:104
       await http_send_json(res, 400, { error: "Missing devid" });
-      //! OF_LINE: server.of:102
+      //! OF_LINE: server.of:105
       return;
-      //! OF_LINE: server.of:103
-    }
-    //! OF_LINE: server.of:104
-    //! OF_LINE: server.of:105
-    await node_call(res, "writeHead", [200, {
       //! OF_LINE: server.of:106
-      "Content-Type": "text/event-stream",
-      //! OF_LINE: server.of:107
-      "Cache-Control": "no-cache",
-      //! OF_LINE: server.of:108
-      "Connection": "keep-alive"
+    }
+    //! OF_LINE: server.of:107
+    //! OF_LINE: server.of:108
+    await node_call(res, "writeHead", [200, {
       //! OF_LINE: server.of:109
+      "Content-Type": "text/event-stream",
+      //! OF_LINE: server.of:110
+      "Cache-Control": "no-cache",
+      //! OF_LINE: server.of:111
+      "Connection": "keep-alive"
+      //! OF_LINE: server.of:112
     }]);
-    //! OF_LINE: server.of:110
-    //! OF_LINE: server.of:111
-    await node_call(res, "write", [": connected\n\n"]);
-    //! OF_LINE: server.of:112
-    await node_set(sse_clients, devid, res);
     //! OF_LINE: server.of:113
+    //! OF_LINE: server.of:114
+    await node_call(res, "write", [": connected\n\n"]);
+    //! OF_LINE: server.of:115
+    await node_set(sse_clients, devid, res);
+    //! OF_LINE: server.of:116
   } catch (err) {
     if (typeof next === "function") {
       next(err);
@@ -37883,44 +37888,44 @@ app.get("/events/:devid", async (req2, res) => {
     }
   }
 });
-//! OF_LINE: server.of:114
-//! OF_LINE: server.of:115
+//! OF_LINE: server.of:117
+//! OF_LINE: server.of:118
 async function __on_start_1() {
-  //! OF_LINE: server.of:116
-  crypto_mod = await node_use("crypto");
-  //! OF_LINE: server.of:117
-  Redis = await node_use("ioredis");
-  //! OF_LINE: server.of:118
   //! OF_LINE: server.of:119
-  redis_client = await node_new(Redis, [redis_url]);
+  crypto_mod = await node_use("crypto");
   //! OF_LINE: server.of:120
-  redis_sub = await node_new(Redis, [redis_url]);
+  Redis = await node_use("ioredis");
   //! OF_LINE: server.of:121
   //! OF_LINE: server.of:122
-  await node_on(redis_client, "error", "on_redis_error");
+  redis_client = await node_new(Redis, [redis_url]);
   //! OF_LINE: server.of:123
-  await node_on(redis_sub, "error", "on_redis_error");
+  redis_sub = await node_new(Redis, [redis_url]);
   //! OF_LINE: server.of:124
-  await node_on(redis_sub, "message", "on_redis_message");
   //! OF_LINE: server.of:125
+  await node_on(redis_client, "error", "on_redis_error");
   //! OF_LINE: server.of:126
-  await node_call(redis_sub, "subscribe", [pubsub_channel]);
+  await node_on(redis_sub, "error", "on_redis_error");
   //! OF_LINE: server.of:127
-  print("OmniFlux Web Push + SSE server starting on port 3000");
+  await node_on(redis_sub, "message", "on_redis_message");
   //! OF_LINE: server.of:128
+  //! OF_LINE: server.of:129
+  await node_call(redis_sub, "subscribe", [pubsub_channel]);
+  //! OF_LINE: server.of:130
+  print("OmniFlux Web Push + SSE server starting on port 3456");
+  //! OF_LINE: server.of:131
 }
-//! OF_LINE: server.of:129
-//! OF_LINE: server.of:130
 //! OF_LINE: server.of:132
+//! OF_LINE: server.of:133
+//! OF_LINE: server.of:135
 global.on_redis_error = on_redis_error;
 global.on_redis_message = on_redis_message;
 global.__on_start_hooks = global.__on_start_hooks || [];
 global.__on_start_hooks.push(__on_start_1);
 global.__app_root = process.cwd();
-(global.app || app).listen(3e3, (err) => {
+(global.app || app).listen(3456, (err) => {
   if (err)
     throw err;
-  console.log("Server started on port 3000");
+  console.log("Server started on port 3456");
 });
 (async () => {
   const hooks = global.__on_start_hooks || [];
