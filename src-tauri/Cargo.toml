@@ -43,6 +43,7 @@ sha2 = "0.10"
 
 [target.'cfg(target_os = "linux")'.dependencies]
 webkit2gtk = "3.0.0"
+soup3 = "0.9"
 glib = "0.22.11"
 gtk = "0.19"
 gdk = "0.19"

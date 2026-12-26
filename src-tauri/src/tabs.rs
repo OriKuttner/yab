@@ -2039,6 +2039,7 @@ pub fn open_tab(
             if !FAVICON_DB_INIT.swap(true, Ordering::SeqCst) {
                 if let Some(ctx) = wv.context() {
                     ctx.set_favicon_database_directory(None);
+                    crate::webpush::register_webpush_uri_scheme(&ctx, app_handle.clone());
                 }
             }
 

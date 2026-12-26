@@ -51,8 +51,31 @@ pub fn create_app(state: McpState) -> Router {
         .route("/message", post(handle_message))
         .route("/mcp", get(handle_mcp_help).post(handle_mcp))
         .route("/internal/content", post(handle_internal_content))
+        .route("/webpush/subscribe", post(handle_webpush_subscribe))
         .layer(cors)
         .with_state(state)
+}
+
+async fn handle_webpush_subscribe(
+    State(state): State<McpState>,
+    Json(body): Json<serde_json::Value>,
+) -> impl axum::response::IntoResponse {
+    use tauri::Manager;
+    let origin = body["origin"].as_str().unwrap_or("").to_string();
+    let Some(app) = state.app_handle.as_ref() else {
+        return (
+            axum::http::StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({ "error": "AppHandle not ready" })),
+        );
+    };
+    let wp_state = app.state::<std::sync::Arc<crate::webpush::WebPushState>>();
+    match crate::webpush::webpush_subscribe(wp_state, origin).await {
+        Ok(sub) => (axum::http::StatusCode::OK, Json(serde_json::json!(sub))),
+        Err(e) => (
+            axum::http::StatusCode::INTERNAL_SERVER_ERROR,
+            Json(serde_json::json!({ "error": e })),
+        ),
+    }
 }
 
 pub fn start_mcp_server(app_handle: tauri::AppHandle) {

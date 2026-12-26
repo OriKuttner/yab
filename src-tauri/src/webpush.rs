@@ -252,6 +252,13 @@ fn decrypt_rfc8291(sub: &StoredSubscription, payload_b64: &str) -> Result<String
     String::from_utf8(plaintext).map_err(|e| format!("Invalid UTF-8 plaintext: {}", e))
 }
 
+fn md5_or_simple_hash(s: &str) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    s.hash(&mut hasher);
+    hasher.finish()
+}
+
 pub fn start_sse_listener(app: AppHandle, state: Arc<WebPushState>) {
     tauri::async_runtime::spawn(async move {
         let client = reqwest::Client::new();
@@ -306,6 +313,32 @@ pub fn start_sse_listener(app: AppHandle, state: Arc<WebPushState>) {
                                                         } else {
                                                             ("Notification".to_string(), plain.clone())
                                                         };
+
+                                                        let icon_opt = serde_json::from_str::<serde_json::Value>(&plain)
+                                                            .ok()
+                                                            .and_then(|v| v["icon"].as_str().map(|s| s.to_string()));
+
+                                                        let resolved_icon = match icon_opt {
+                                                            Some(ref url) if url.starts_with("http://") || url.starts_with("https://") => {
+                                                                let hash = format!("{:x}", md5_or_simple_hash(url));
+                                                                let icon_path = std::env::temp_dir().join(format!("yab_wp_icon_{}.png", hash));
+                                                                if !icon_path.exists() {
+                                                                    if let Ok(r) = client.get(url).send().await {
+                                                                        if let Ok(bytes) = r.bytes().await {
+                                                                            let _ = fs::write(&icon_path, &bytes);
+                                                                        }
+                                                                    }
+                                                                }
+                                                                Some(icon_path.to_string_lossy().to_string())
+                                                            }
+                                                            other => other,
+                                                        };
+
+                                                        let mut cmd = std::process::Command::new("notify-send");
+                                                        if let Some(icon) = resolved_icon {
+                                                            cmd.arg("-i").arg(icon);
+                                                        }
+                                                        let _ = cmd.arg(&title).arg(&body).spawn();
 
                                                         let _ = app.emit(
                                                             "webpush-notification",
@@ -374,37 +407,70 @@ pub const WEBPUSH_POLYFILL_SCRIPT: &str = r#"
     };
 
     function callNativeSubscribe(options) {
-        return new Promise((resolve, reject) => {
-            if (!window.webkit || !window.webkit.messageHandlers || !window.webkit.messageHandlers.webpush) {
-                return reject(new Error('YAB WebPush bridge unavailable'));
-            }
-            const id = reqCounter++;
-            pending.set(id, { resolve, reject, options });
-            window.webkit.messageHandlers.webpush.postMessage(JSON.stringify({
-                id: id,
-                origin: window.location.origin
-            }));
+        return fetch('yab://webpush/subscribe?origin=' + encodeURIComponent(window.location.origin)).then(function(r) {
+            if (!r.ok) throw new Error('WebPush subscribe failed: ' + r.status);
+            return r.json();
+        }).then(function(sub) {
+            return {
+                endpoint: sub.endpoint,
+                expirationTime: null,
+                options: options || {},
+                getKey: function(name) {
+                    const b64 = name === 'p256dh' ? sub.keys.p256dh : (name === 'auth' ? sub.keys.auth : null);
+                    if (!b64) return null;
+                    const pad = b64.replace(/-/g, '+').replace(/_/g, '/');
+                    const bin = atob(pad);
+                    const bytes = new Uint8Array(bin.length);
+                    for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+                    return bytes.buffer;
+                },
+                toJSON: function() {
+                    return { endpoint: sub.endpoint, keys: sub.keys };
+                },
+                unsubscribe: async function() { return true; }
+            };
         });
     }
 
+    const pushManagerObj = {
+        subscribe: function(options) {
+            return callNativeSubscribe(options);
+        },
+        getSubscription: async function() {
+            return null;
+        },
+        permissionState: async function() {
+            return 'granted';
+        }
+    };
+
     if (typeof ServiceWorkerRegistration !== 'undefined') {
-        const origDesc = Object.getOwnPropertyDescriptor(ServiceWorkerRegistration.prototype, 'pushManager');
         Object.defineProperty(ServiceWorkerRegistration.prototype, 'pushManager', {
             configurable: true,
             get: function() {
-                return {
-                    subscribe: function(options) {
-                        return callNativeSubscribe(options);
-                    },
-                    getSubscription: async function() {
-                        return null;
-                    },
-                    permissionState: async function() {
-                        return 'granted';
-                    }
-                };
+                return pushManagerObj;
             }
         });
+    }
+
+    const fakeReg = { pushManager: pushManagerObj, scope: window.location.origin + '/' };
+    if (typeof navigator !== 'undefined') {
+        if (!navigator.serviceWorker) {
+            Object.defineProperty(navigator, 'serviceWorker', {
+                configurable: true,
+                value: {
+                    ready: Promise.resolve(fakeReg),
+                    register: async function() { return fakeReg; },
+                    getRegistration: async function() { return fakeReg; },
+                    getRegistrations: async function() { return [fakeReg]; }
+                }
+            });
+        } else if (typeof ServiceWorkerContainer !== 'undefined') {
+            Object.defineProperty(ServiceWorkerContainer.prototype, 'ready', {
+                configurable: true,
+                get: function() { return Promise.resolve(fakeReg); }
+            });
+        }
     }
 })();
 "#;
@@ -443,6 +509,53 @@ pub fn setup_webpush_bridge(
                     }
                 };
                 wv_clone.evaluate_javascript(&js, None, None, None::<&webkit2gtk::gio::Cancellable>, |_| {});
+            });
+        }
+    });
+}
+
+#[cfg(target_os = "linux")]
+pub fn register_webpush_uri_scheme(ctx: &webkit2gtk::WebContext, app: AppHandle) {
+    use webkit2gtk::{SecurityManagerExt, URISchemeRequestExt, WebContextExt};
+    if let Some(sec) = ctx.security_manager() {
+        sec.register_uri_scheme_as_secure("yab");
+        sec.register_uri_scheme_as_cors_enabled("yab");
+    }
+    ctx.register_uri_scheme("yab", move |req| {
+        let uri_str = req.uri().map(|u| u.to_string()).unwrap_or_default();
+        if uri_str.starts_with("yab://webpush/subscribe") {
+            let origin = url::Url::parse(&uri_str)
+                .ok()
+                .and_then(|u| {
+                    u.query_pairs()
+                        .find(|(k, _)| k == "origin")
+                        .map(|(_, v)| v.to_string())
+                })
+                .unwrap_or_default();
+            let app_clone = app.clone();
+            let req_clone = req.clone();
+            glib::MainContext::default().spawn_local(async move {
+                let res = tauri::async_runtime::spawn(async move {
+                    let state = app_clone.state::<Arc<WebPushState>>();
+                    webpush_subscribe(state, origin).await
+                })
+                .await
+                .unwrap_or_else(|e| Err(e.to_string()));
+                let body = match res {
+                    Ok(sub) => serde_json::to_string(&sub).unwrap_or_default(),
+                    Err(e) => serde_json::json!({ "error": e }).to_string(),
+                };
+                let bytes = glib::Bytes::from_owned(body.into_bytes());
+                let len = bytes.len() as i64;
+                let stream = webkit2gtk::gio::MemoryInputStream::from_bytes(&bytes);
+                let resp = webkit2gtk::URISchemeResponse::new(&stream, len);
+                use webkit2gtk::URISchemeResponseExt;
+                resp.set_content_type("application/json");
+                resp.set_status(200, Some("OK"));
+                let headers = soup::MessageHeaders::new(soup::MessageHeadersType::Response);
+                headers.append("Access-Control-Allow-Origin", "*");
+                resp.set_http_headers(headers);
+                req_clone.finish_with_response(&resp);
             });
         }
     });

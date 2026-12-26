@@ -67,6 +67,13 @@ POST "/push/:id" (req, res) {
     raw_buf = node_call(consumers, "buffer", [req])
     base64_payload = node_call(raw_buf, "toString", ["base64"])
 
+    if base64_payload == "" && req.body {
+        body_str = node_call(json_mod, "stringify", [req.body])
+        buf_mod = node_get(globalThis, "Buffer")
+        body_buf = node_call(buf_mod, "from", [body_str])
+        base64_payload = node_call(body_buf, "toString", ["base64"])
+    }
+
     event_data = node_call(json_mod, "stringify", [{
         devid: devid,
         subId: sub_id,
