@@ -113,7 +113,7 @@ fn is_active_tab(tab_id: &str) -> bool {
 pub fn update_main_window_title(app: &AppHandle, page_title: Option<&str>) {
     if let Some(main) = app.get_window("main") {
         let title = match page_title.map(str::trim).filter(|t| !t.is_empty()) {
-            Some(t) => format!("{} - Vector Browser", t),
+            Some(t) => t.to_string(),
             None => "Vector Browser".to_string(),
         };
         let _ = main.set_title(&title);
