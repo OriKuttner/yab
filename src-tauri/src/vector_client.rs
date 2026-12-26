@@ -150,9 +150,28 @@ fn is_command_safe(cmd: &str) -> Result<(), String> {
 
 /// Play a short non-blocking notification sound on Linux for Vector updates.
 pub fn play_update_sound() {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    static LAST_NOTIFY_MS: AtomicU64 = AtomicU64::new(0);
+    let now_ms = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0);
+    let prev = LAST_NOTIFY_MS.load(Ordering::Relaxed);
+    if now_ms.saturating_sub(prev) < 3000 {
+        return;
+    }
+    if LAST_NOTIFY_MS
+        .compare_exchange(prev, now_ms, Ordering::Relaxed, Ordering::Relaxed)
+        .is_err()
+    {
+        return;
+    }
+
     tokio::spawn(async {
-        let _ = tokio::process::Command::new("canberra-gtk-play")
-            .args(["-i", "message-new-instant"])
+        let _ = tokio::process::Command::new("notify-send")
+            .args(["Vector", "הסוכנת סיימה לעבוד"])
             .spawn();
     });
 }

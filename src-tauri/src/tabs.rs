@@ -2515,6 +2515,8 @@ pub fn open_tab(
                 let _ = std::process::Command::new("notify-send")
                     .arg("-a")
                     .arg("Vector Browser")
+                    .arg("-t")
+                    .arg("7000")
                     .arg("-i")
                     .arg(&icon_path)
                     .arg(&title)
