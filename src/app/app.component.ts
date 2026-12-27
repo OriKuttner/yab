@@ -37,6 +37,7 @@ export interface Tab {
   profile?: string;
   isDiscarded?: boolean;
   zoomPercent?: number;
+  shortcutKey?: string;
 }
 
 export interface TlsCheckResult {
@@ -180,6 +181,8 @@ export class AppComponent {
   isMenuOpen = signal<boolean>(false);
   isDownloadsOpen = signal<boolean>(false);
   zoomPercent = signal<number>(100);
+  isZoomToastVisible = signal<boolean>(false);
+  private zoomToastTimer: any = null;
 
   // Find in Page state
   isFindBarOpen = signal<boolean>(false);
@@ -413,8 +416,17 @@ export class AppComponent {
           );
           if (tabId === this.activeTabId()) {
             this.zoomPercent.set(zoomPercent);
+            this.showZoomToast();
           }
           this.scheduleSessionSave();
+        }
+      });
+      listen<string>("tab-shortcut-pressed", (event) => {
+        const letter = (event.payload || "").toUpperCase();
+        if (!letter) return;
+        const target = this.tabs().find((t) => t.shortcutKey === letter);
+        if (target) {
+          this.selectTab(target.id);
         }
       });
       listen<{ tabId: string; matchCount: number }>("find-matches-updated", (event) => {
@@ -735,6 +747,17 @@ export class AppComponent {
       if (digit >= 1 && digit <= 9) {
         event.preventDefault();
         this.selectTabByIndex(digit - 1);
+        return;
+      }
+    }
+
+    // Alt+Letter -> Jump to tab by custom shortcutKey
+    if (alt && !ctrl && !shift && code.startsWith("Key")) {
+      const letter = code.slice(3).toUpperCase();
+      const target = this.tabs().find((t) => t.shortcutKey === letter);
+      if (target) {
+        event.preventDefault();
+        this.selectTab(target.id);
         return;
       }
     }
@@ -1688,6 +1711,45 @@ export class AppComponent {
     }
   }
 
+  showZoomToast() {
+    this.isZoomToastVisible.set(true);
+    if (this.zoomToastTimer) {
+      clearTimeout(this.zoomToastTimer);
+    }
+    this.zoomToastTimer = setTimeout(() => {
+      this.isZoomToastVisible.set(false);
+      this.zoomToastTimer = null;
+    }, 1500);
+  }
+
+  setActiveTabShortcut(key: string) {
+    const active = this.activeTab();
+    if (!active) return;
+    const normalized = (key || "").trim().toUpperCase();
+    this.tabs.update((list) => {
+      const updated = list.map((t) => {
+        if (t.id === active.id) {
+          return { ...t, shortcutKey: normalized || undefined };
+        }
+        // Ensure uniqueness: clear this shortcut from any other tab
+        if (normalized && t.shortcutKey === normalized) {
+          return { ...t, shortcutKey: undefined };
+        }
+        return t;
+      });
+      try {
+        const map: Record<string, string> = {};
+        for (const t of updated) {
+          if (t.shortcutKey) {
+            map[t.id] = t.shortcutKey;
+          }
+        }
+        localStorage.setItem("yab_tab_shortcuts", JSON.stringify(map));
+      } catch (_e) {}
+      return updated;
+    });
+  }
+
   async clearBrowsingData() {
     this.isMenuOpen.set(false);
     try {
@@ -1776,6 +1838,7 @@ export class AppComponent {
 
   async selectTab(tabId: string) {
     this.autofillPrompt.set(null);
+    this.isSiteSettingsOpen.set(false);
     if (this.isFindBarOpen()) {
       await this.closeFindBar();
     }
@@ -1877,16 +1940,25 @@ export class AppComponent {
           const validTabs = sessionTabs.filter((st) => !!st.url);
           if (validTabs.length > 0) {
             const activeTab = validTabs.find((st) => st.is_active) || validTabs[validTabs.length - 1];
-            const restoredTabs: Tab[] = validTabs.map((st, idx) => ({
-              id: st.tab_id || `tab-${Date.now()}-${idx}`,
-              title: st.title || st.url,
-              url: st.url,
-              favicon: st.favicon || "",
-              isLoading: false,
-              profile: st.profile || "default",
-              isDiscarded: true,
-              zoomPercent: st.zoom_percent || 100,
-            }));
+            let savedShortcuts: Record<string, string> = {};
+            try {
+              const raw = localStorage.getItem("yab_tab_shortcuts");
+              if (raw) savedShortcuts = JSON.parse(raw);
+            } catch (_e) {}
+            const restoredTabs: Tab[] = validTabs.map((st, idx) => {
+              const id = st.tab_id || `tab-${Date.now()}-${idx}`;
+              return {
+                id,
+                title: st.title || st.url,
+                url: st.url,
+                favicon: st.favicon || "",
+                isLoading: false,
+                profile: st.profile || "default",
+                isDiscarded: true,
+                zoomPercent: st.zoom_percent || 100,
+                shortcutKey: savedShortcuts[id] || undefined,
+              };
+            });
             this.tabs.set(restoredTabs);
             const targetId = activeTab.tab_id || restoredTabs[restoredTabs.length - 1].id;
             await this.selectTab(targetId);

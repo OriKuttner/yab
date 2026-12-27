@@ -6,8 +6,12 @@
         <span class="site-icon">
           @if (securityState === 'https') {
             <svg class="secure-icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#16a34a" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-              <rect x="3" y="11" width="18" height="11" rx="2" ry="2"/>
-              <path d="M7 11V7a5 5 0 0 1 10 0v4"/>
+              <line x1="3" y1="8" x2="7" y2="8"/>
+              <circle cx="9.5" cy="8" r="2.5"/>
+              <line x1="12" y1="8" x2="21" y2="8"/>
+              <line x1="3" y1="16" x2="12" y2="16"/>
+              <circle cx="14.5" cy="16" r="2.5"/>
+              <line x1="17" y1="16" x2="21" y2="16"/>
             </svg>
           } @else if (securityState === 'http' || securityState === 'insecure') {
             <svg class="warning-icon" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#dc2626" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
@@ -51,6 +55,13 @@
         [class.active]="activeTab === 'permissions'"
         (click)="activeTab = 'permissions'">
         Permissions ({{ sitePermissions.length }})
+      </button>
+      <button
+        type="button"
+        class="tab-btn"
+        [class.active]="activeTab === 'settings'"
+        (click)="activeTab = 'settings'">
+        Settings
       </button>
       <button
         type="button"
@@ -327,6 +338,59 @@
     }
 
     <!-- TAB 3: SECURITY -->
+    @if (activeTab === 'settings') {
+      <div class="tab-panel settings-tab-panel">
+        <div class="settings-item">
+          <div class="settings-item-info">
+            <div class="settings-item-title">Zoom Level</div>
+            <div class="settings-item-desc">Adjust the zoom level for this tab</div>
+          </div>
+          <div class="settings-item-control zoom-controls">
+            <button type="button" class="btn-secondary btn-sm" (click)="zoomChange.emit('out')">-</button>
+            <span class="zoom-value">{{ zoomPercent }}%</span>
+            <button type="button" class="btn-secondary btn-sm" (click)="zoomChange.emit('in')">+</button>
+            <button type="button" class="btn-secondary btn-sm" (click)="zoomChange.emit('reset')">Reset</button>
+          </div>
+        </div>
+
+        <div class="settings-item">
+          <div class="settings-item-info">
+            <div class="settings-item-title">Ad Block</div>
+            <div class="settings-item-desc">Disable Ad Block for {{ domain || 'this site' }}</div>
+          </div>
+          <div class="settings-item-control">
+            <label class="toggle-label">
+              <input
+                type="checkbox"
+                [checked]="adblockDisabled"
+                (change)="toggleAdblock($any($event.target).checked)"
+              />
+            </label>
+          </div>
+        </div>
+
+        <div class="settings-item">
+          <div class="settings-item-info">
+            <div class="settings-item-title">Tab Shortcut</div>
+            <div class="settings-item-desc">Jump to this tab from anywhere using Alt + letter (e.g. Alt+V, Alt+M)</div>
+          </div>
+          <div class="settings-item-control shortcut-controls">
+            <span class="shortcut-prefix">Alt +</span>
+            <input
+              type="text"
+              class="shortcut-input"
+              maxlength="1"
+              [ngModel]="tabShortcut"
+              (ngModelChange)="onTabShortcutInput($event)"
+            />
+            @if (tabShortcut) {
+              <button type="button" class="btn-secondary btn-sm" (click)="clearTabShortcut()">Clear</button>
+            }
+          </div>
+        </div>
+      </div>
+    }
+
     @if (activeTab === 'security') {
       <div class="tab-content security-section">
         <div class="security-card">

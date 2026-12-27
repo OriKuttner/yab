@@ -80,8 +80,12 @@
           </svg>
         } @else {
           <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
-            <rect x="3" y="11" width="18" height="11" rx="2" ry="2"/>
-            <path d="M7 11V7a5 5 0 0 1 10 0v4"/>
+            <line x1="3" y1="8" x2="7" y2="8"/>
+            <circle cx="9.5" cy="8" r="2.5"/>
+            <line x1="12" y1="8" x2="21" y2="8"/>
+            <line x1="3" y1="16" x2="12" y2="16"/>
+            <circle cx="14.5" cy="16" r="2.5"/>
+            <line x1="17" y1="16" x2="21" y2="16"/>
           </svg>
         }
       </button>
@@ -281,30 +285,6 @@
           <button class="menu-item" (click)="openAbout()">
             <span class="menu-item-label">About Vector</span>
           </button>
-
-          <div class="menu-zoom-row">
-            <span class="menu-item-label">Zoom</span>
-            <div class="menu-zoom-controls">
-              <button
-                class="menu-zoom-btn"
-                [disabled]="!hasActiveWebpage()"
-                (click)="zoomCurrentTab('out')"
-                title="Zoom Out (Ctrl+-)"
-              >−</button>
-              <button
-                class="menu-zoom-reset"
-                [disabled]="!hasActiveWebpage()"
-                (click)="zoomCurrentTab('reset')"
-                title="Reset Zoom (Ctrl+0)"
-              >{{ zoomPercent() }}%</button>
-              <button
-                class="menu-zoom-btn"
-                [disabled]="!hasActiveWebpage()"
-                (click)="zoomCurrentTab('in')"
-                title="Zoom In (Ctrl++)"
-              >+</button>
-            </div>
-          </div>
 
 
 
@@ -737,13 +717,21 @@
       />
     }
 
+    @if (isZoomToastVisible()) {
+      <div class="zoom-toast">{{ zoomPercent() }}%</div>
+    }
+
     @if (isSiteSettingsOpen()) {
       <app-site-settings-modal
         [siteUrl]="activeTab()?.url || ''"
         [activeTabId]="activeTab()?.id || null"
         [securityState]="securityState()"
+        [zoomPercent]="zoomPercent()"
+        [tabShortcut]="activeTab()?.shortcutKey || ''"
         (close)="closeSiteSettings()"
         (openCertModal)="openCertModal()"
+        (zoomChange)="zoomCurrentTab($event)"
+        (tabShortcutChange)="setActiveTabShortcut($event)"
       />
     }
 

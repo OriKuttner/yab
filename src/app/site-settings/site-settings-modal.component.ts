@@ -43,13 +43,18 @@ export class SiteSettingsModalComponent implements OnInit {
   @Input() securityState: "https" | "http" | "insecure" | "none" = "none";
   @Input() certDetails: any = null;
   @Input() permissions: SitePermissionEntry[] = [];
+  @Input() zoomPercent: number = 100;
+  @Input() tabShortcut: string = "";
 
   @Output() close = new EventEmitter<void>();
   @Output() resetPermission = new EventEmitter<number>();
   @Output() openCertModal = new EventEmitter<void>();
+  @Output() zoomChange = new EventEmitter<"in" | "out" | "reset">();
+  @Output() tabShortcutChange = new EventEmitter<string>();
 
-  activeTab: "storage" | "permissions" | "security" = "storage";
+  activeTab: "storage" | "permissions" | "settings" | "security" = "storage";
   storageSubTab: "cookies" | "local" | "session" | "indexeddb" = "cookies";
+  adblockDisabled: boolean = false;
 
   domain: string = "";
   origin: string = "";
@@ -81,11 +86,13 @@ export class SiteSettingsModalComponent implements OnInit {
 
   ngOnInit() {
     this.extractDomain();
+    this.loadAdblockSetting();
     this.loadAllSiteData();
   }
 
   ngOnChanges() {
     this.extractDomain();
+    this.loadAdblockSetting();
     this.loadAllSiteData();
   }
 
@@ -344,5 +351,46 @@ export class SiteSettingsModalComponent implements OnInit {
       this.statusMessage = "";
       this.cdr.detectChanges();
     }, 3000);
+  }
+
+  loadAdblockSetting() {
+    if (!this.domain) {
+      this.adblockDisabled = false;
+      return;
+    }
+    try {
+      const raw = localStorage.getItem("yab_adblock_disabled_domains");
+      const list: string[] = raw ? JSON.parse(raw) : [];
+      this.adblockDisabled = list.includes(this.domain);
+    } catch {
+      this.adblockDisabled = false;
+    }
+  }
+
+  toggleAdblock(disabled: boolean) {
+    this.adblockDisabled = disabled;
+    if (!this.domain) return;
+    try {
+      const raw = localStorage.getItem("yab_adblock_disabled_domains");
+      const list: string[] = raw ? JSON.parse(raw) : [];
+      const updated = disabled
+        ? Array.from(new Set([...list, this.domain]))
+        : list.filter((d) => d !== this.domain);
+      localStorage.setItem("yab_adblock_disabled_domains", JSON.stringify(updated));
+      this.showStatus(disabled ? "Ad block disabled for this site" : "Ad block enabled for this site");
+    } catch {
+      // Ignore storage errors
+    }
+  }
+
+  onTabShortcutInput(val: string) {
+    const cleaned = (val || "").replace(/[^a-zA-Z]/g, "").slice(-1).toUpperCase();
+    this.tabShortcut = cleaned;
+    this.tabShortcutChange.emit(cleaned);
+  }
+
+  clearTabShortcut() {
+    this.tabShortcut = "";
+    this.tabShortcutChange.emit("");
   }
 }

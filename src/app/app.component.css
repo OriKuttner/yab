@@ -1406,5 +1406,21 @@ body, html {
   flex-shrink: 0;
 }
 
+.zoom-toast {
+  position: fixed;
+  top: 56px;
+  right: 20px;
+  padding: 6px 14px;
+  border-radius: 999px;
+  background: rgba(24, 24, 27, 0.9);
+  color: #ffffff;
+  font-size: 13px;
+  font-weight: 600;
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.3);
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  pointer-events: none;
+  z-index: 1000040;
+}
+
 
 

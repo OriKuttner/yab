@@ -984,6 +984,22 @@ pub fn handle_gtk_key_press(app: &AppHandle, event: &gdk::EventKey) -> glib::Pro
         return glib::Propagation::Stop;
     }
 
+    // Alt + Letter => Custom tab shortcut (layout-independent via hardware_keycode)
+    if is_alt && !is_ctrl && !is_shift {
+        let letter: Option<char> = match hw {
+            24 => Some('Q'), 25 => Some('W'), 26 => Some('E'), 27 => Some('R'), 28 => Some('T'),
+            29 => Some('Y'), 30 => Some('U'), 31 => Some('I'), 32 => Some('O'), 33 => Some('P'),
+            38 => Some('A'), 39 => Some('S'), 40 => Some('D'), 41 => Some('F'), 42 => Some('G'),
+            43 => Some('H'), 44 => Some('J'), 45 => Some('K'), 46 => Some('L'),
+            52 => Some('Z'), 53 => Some('X'), 54 => Some('C'), 55 => Some('V'), 56 => Some('B'),
+            57 => Some('N'), 58 => Some('M'),
+            _ => keyval.to_unicode().filter(|c| c.is_ascii_alphabetic()).map(|c| c.to_ascii_uppercase()),
+        };
+        if let Some(ch) = letter {
+            let _ = app.emit("tab-shortcut-pressed", ch.to_string());
+        }
+    }
+
     glib::Propagation::Proceed
 }
 
