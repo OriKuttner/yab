@@ -428,8 +428,22 @@ export class AppComponent {
         const { tabId, isLoading } = event.payload || {};
         if (tabId && typeof isLoading === "boolean") {
           this.tabs.update((tabs) =>
-            tabs.map((tab) => (tab.id === tabId ? { ...tab, isLoading } : tab))
+            tabs.map((tab) => {
+              if (tab.id !== tabId) return tab;
+              if (isLoading && tab.title && tab.title !== tab.url) {
+                return tab;
+              }
+              return { ...tab, isLoading };
+            })
           );
+          if (isLoading) {
+            setTimeout(() => {
+              this.tabs.update((tabs) =>
+                tabs.map((tab) => (tab.id === tabId && tab.isLoading ? { ...tab, isLoading: false } : tab))
+              );
+            }, 10000);
+          }
+          this.cdr.detectChanges();
         }
       });
 
@@ -442,6 +456,7 @@ export class AppComponent {
             this.tabs.update((tabs) =>
               tabs.map((tab) => (tab.id === tabId && tab.isLoading && tab.title && tab.title !== tab.url ? { ...tab, isLoading: false } : tab))
             );
+            this.cdr.detectChanges();
           }, 1500);
         }
       });
@@ -451,8 +466,10 @@ export class AppComponent {
           this.tabs.update((tabs) =>
             tabs.map((tab) => (tab.id === tabId ? { ...tab, favicon } : tab))
           );
+          this.cdr.detectChanges();
         }
       });
+      invoke("sync_all_favicons").catch(() => {});
       listen<SaveCredentialPrompt>("prompt-save-credential", (event) => {
         if (event.payload && event.payload.username && event.payload.password) {
           this.clearAutoHideTimer();

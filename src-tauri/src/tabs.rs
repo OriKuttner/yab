@@ -208,6 +208,40 @@ fn sync_webview_favicon(app: &AppHandle, tab_id: &str, webview: &webkit2gtk::Web
     }
 }
 
+#[tauri::command]
+pub fn sync_all_favicons(app: AppHandle) {
+    #[cfg(target_os = "linux")]
+    {
+        for (label, wv) in app.webviews() {
+            if label == "main" || label == "overlay" {
+                continue;
+            }
+            let app_clone = app.clone();
+            let label_clone = label.clone();
+            let _ = wv.with_webview(move |platform_wv| {
+                use glib::prelude::Cast;
+                if let Ok(webkit_wv) = platform_wv.inner().downcast::<webkit2gtk::WebView>() {
+                    sync_webview_favicon(&app_clone, &label_clone, &webkit_wv);
+                }
+            });
+            let _ = wv.eval(
+                r#"(function(){
+                    try {
+                        var el = document.querySelector('link[rel~="icon"], link[rel="shortcut icon"], link[rel="apple-touch-icon"]');
+                        var href = el && el.href ? el.href : (location.protocol.indexOf('http') === 0 ? new URL('/favicon.ico', location.origin).href : '');
+                        if (href && window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.vectorFavicon) {
+                            window.webkit.messageHandlers.vectorFavicon.postMessage(href);
+                        }
+                    } catch(e) {}
+                })();"#,
+            );
+        }
+    }
+}
+
+static TAB_FAVICON_BYTES: std::sync::LazyLock<std::sync::Mutex<std::collections::HashMap<String, Vec<u8>>>> =
+    std::sync::LazyLock::new(|| std::sync::Mutex::new(std::collections::HashMap::new()));
+
 #[cfg(target_os = "linux")]
 pub fn update_main_window_icon(app: &AppHandle, pixbuf: Option<&gdk::gdk_pixbuf::Pixbuf>) {
     use gdk::gdk_pixbuf::prelude::PixbufLoaderExt;
@@ -218,6 +252,21 @@ pub fn update_main_window_icon(app: &AppHandle, pixbuf: Option<&gdk::gdk_pixbuf:
             if let Some(pb) = pixbuf {
                 main_gtk.set_icon(Some(pb));
             } else {
+                if let Ok(active_guard) = ACTIVE_TAB_ID.lock() {
+                    if let Some(active_id) = active_guard.as_deref() {
+                        if let Ok(cache) = TAB_FAVICON_BYTES.lock() {
+                            if let Some(cached_bytes) = cache.get(active_id) {
+                                let loader = gdk::gdk_pixbuf::PixbufLoader::new();
+                                if loader.write(cached_bytes).is_ok() && loader.close().is_ok() {
+                                    if let Some(cached_pb) = loader.pixbuf() {
+                                        main_gtk.set_icon(Some(&cached_pb));
+                                        return;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
                 static DEFAULT_ICON_BYTES: &[u8] = include_bytes!("../icons/128x128.png");
                 let loader = gdk::gdk_pixbuf::PixbufLoader::new();
                 if loader.write(DEFAULT_ICON_BYTES).is_ok() && loader.close().is_ok() {
@@ -2253,6 +2302,57 @@ pub fn open_tab(
                 crate::webpush::setup_webpush_bridge(&ucm, app_handle.clone(), wv.clone());
                 crate::pwa::setup_clipboard_bridge(&ucm, None);
                 crate::pwa::setup_editor_shortcuts(&ucm);
+
+                ucm.register_script_message_handler("vectorFavicon");
+                let app_for_dom_fav = app_handle.clone();
+                let id_for_dom_fav = tab_id_for_wv.clone();
+                ucm.connect_script_message_received(Some("vectorFavicon"), move |_ucm, msg| {
+                    if let Some(val) = msg.js_value() {
+                        let fav_url = val.to_string();
+                        if !fav_url.is_empty() && fav_url != "undefined" && fav_url != "null" {
+                            if let Some(overlay) = app_for_dom_fav.get_webview_window("overlay") {
+                                let _ = overlay.emit(
+                                    "tab-favicon-changed",
+                                    TabFaviconPayload {
+                                        tab_id: id_for_dom_fav.clone(),
+                                        favicon: fav_url.clone(),
+                                    },
+                                );
+                            }
+                            if is_active_tab(&id_for_dom_fav)
+                                && (fav_url.starts_with("http://") || fav_url.starts_with("https://"))
+                            {
+                                let app_for_icon = app_for_dom_fav.clone();
+                                let id_for_icon = id_for_dom_fav.clone();
+                                let url_for_icon = fav_url;
+                                tauri::async_runtime::spawn(async move {
+                                    if let Ok(resp) = reqwest::get(&url_for_icon).await {
+                                        if resp.status().is_success() {
+                                            if let Ok(bytes) = resp.bytes().await {
+                                                if let Ok(mut cache) = TAB_FAVICON_BYTES.lock() {
+                                                    cache.insert(id_for_icon.clone(), bytes.to_vec());
+                                                }
+                                                let app_main = app_for_icon.clone();
+                                                let _ = app_for_icon.run_on_main_thread(move || {
+                                                    if !is_active_tab(&id_for_icon) {
+                                                        return;
+                                                    }
+                                                    use gdk::gdk_pixbuf::prelude::PixbufLoaderExt;
+                                                    let loader = gdk::gdk_pixbuf::PixbufLoader::new();
+                                                    if loader.write(&bytes).is_ok() && loader.close().is_ok() {
+                                                        if let Some(pb) = loader.pixbuf() {
+                                                            update_main_window_icon(&app_main, Some(&pb));
+                                                        }
+                                                    }
+                                                });
+                                            }
+                                        }
+                                    }
+                                });
+                            }
+                        }
+                    }
+                });
             }
 
             // Sync webpage favicon to both the Angular tab drawer and the OS window icon
@@ -2346,10 +2446,27 @@ pub fn open_tab(
                             }
                         }
                         sync_webview_favicon(&app_for_load, &id_for_load, webview);
+                        let app_for_fav_retry = app_for_load.clone();
+                        let id_for_fav_retry = id_for_load.clone();
+                        let wv_for_fav_retry = webview.clone();
+                        glib::timeout_add_local_once(std::time::Duration::from_millis(500), move || {
+                            sync_webview_favicon(&app_for_fav_retry, &id_for_fav_retry, &wv_for_fav_retry);
+                        });
 
                         // Inject PWA detection and beforeinstallprompt event bridge
                         if let Some(twv) = app_for_load.get_webview(&id_for_load) {
                             let _ = twv.eval(crate::pwa::PWA_INJECTION_SCRIPT);
+                            let _ = twv.eval(
+                                r#"(function(){
+                                    try {
+                                        var el = document.querySelector('link[rel~="icon"], link[rel="shortcut icon"], link[rel="apple-touch-icon"]');
+                                        var href = el && el.href ? el.href : (location.protocol.indexOf('http') === 0 ? new URL('/favicon.ico', location.origin).href : '');
+                                        if (href && window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.vectorFavicon) {
+                                            window.webkit.messageHandlers.vectorFavicon.postMessage(href);
+                                        }
+                                    } catch(e) {}
+                                })();"#,
+                            );
                         }
                     }
                 }

@@ -142,7 +142,7 @@ impl AdBlockManager {
                 UserContentInjectedFrames::AllFrames,
                 webkit2gtk::UserScriptInjectionTime::Start,
                 &[],
-                &[]
+                &["*://*.linkedin.com/*", "*://linkedin.com/*"]
             );
             mgr.add_script(&script);
 

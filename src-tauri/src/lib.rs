@@ -237,6 +237,7 @@ pub fn run() {
             vector_client::get_vector_client_config,
             vector_client::save_vector_client_config,
             tabs::open_tab,
+            tabs::sync_all_favicons,
             tabs::open_downloaded_file,
             tabs::show_in_folder,
             tabs::close_tab,
