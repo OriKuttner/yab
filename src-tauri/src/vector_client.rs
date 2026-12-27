@@ -168,12 +168,6 @@ pub fn play_update_sound() {
     {
         return;
     }
-
-    tokio::spawn(async {
-        let _ = tokio::process::Command::new("notify-send")
-            .args(["Vector", "הסוכנת סיימה לעבוד"])
-            .spawn();
-    });
 }
 
 pub fn start_vector_client(state: Arc<VectorClientState>) {

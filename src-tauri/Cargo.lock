@@ -5825,7 +5825,7 @@ dependencies = [
 
 [[package]]
 name = "yab"
-version = "0.2.94"
+version = "0.2.95"
 dependencies = [
  "aes-gcm",
  "axum",
