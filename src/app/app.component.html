@@ -90,6 +90,36 @@
         }
       </button>
 
+      @if (isAddingAddressProfile()) {
+        <div class="address-profile-add">
+          <input
+            type="text"
+            class="address-profile-input"
+            aria-label="New profile name"
+            title="New profile name"
+            [ngModel]="newAddressProfileName()"
+            (ngModelChange)="newAddressProfileName.set($event)"
+            (keydown.enter)="confirmAddAddressProfile()"
+            (keydown.escape)="cancelAddAddressProfile()"
+          />
+          <button type="button" class="address-profile-btn" (click)="confirmAddAddressProfile()" title="Save profile">✓</button>
+          <button type="button" class="address-profile-btn" (click)="cancelAddAddressProfile()" title="Cancel">✕</button>
+        </div>
+      } @else {
+        <select
+          class="profile-select address-profile-select"
+          [value]="selectedProfile()"
+          [disabled]="!!activeTab()?.url"
+          (change)="onAddressProfileSelectChange($any($event.target).value, $any($event.target))"
+          [title]="activeTab()?.url ? 'Profile can only be changed on a new tab' : 'Profile for URL'"
+        >
+          @for (prof of settings().profiles; track prof) {
+            <option [value]="prof">{{ prof }}</option>
+          }
+          <option value="__add_new__">+ New profile...</option>
+        </select>
+      }
+
       <input
         id="url-input"
         type="text"
@@ -466,16 +496,6 @@
         <span class="tab-badge" *ngIf="tabs().length > 0">{{ tabs().length }}</span>
       </div>
       <div style="display: flex; align-items: center; gap: 6px;">
-        <select
-          class="profile-select"
-          [value]="selectedProfile()"
-          (change)="selectedProfile.set($any($event.target).value)"
-          title="Profile for new tabs"
-        >
-          @for (prof of settings().profiles; track prof) {
-            <option [value]="prof">{{ prof }}</option>
-          }
-        </select>
         <button class="new-tab-btn" (click)="createTab()" title="New Tab">
           <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
             <line x1="12" y1="5" x2="12" y2="19"/>

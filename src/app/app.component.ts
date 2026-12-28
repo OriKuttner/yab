@@ -171,6 +171,8 @@ export class AppComponent {
   isSiteSettingsOpen = signal<boolean>(false);
   selectedProfile = signal<string>("default");
   isProfilesOpen = signal<boolean>(false);
+  isAddingAddressProfile = signal<boolean>(false);
+  newAddressProfileName = signal<string>("");
 
   // UI state
   urlInputValue = signal<string>("");
@@ -1538,6 +1540,9 @@ export class AppComponent {
     if (!currentActive) {
       // Create a new tab if none exists
       await this.createTab(target);
+    } else if ((currentActive.profile || "default") !== (this.selectedProfile() || "default")) {
+      // Open in a new tab with the newly selected profile
+      await this.createTab(target, false, this.selectedProfile() || "default");
     } else {
       // Update existing tab
       this.tabs.update((tabs) =>
@@ -1559,6 +1564,38 @@ export class AppComponent {
     this.urlInputValue.set(target);
     this.scheduleSessionSave();
     await this.closeDrawerAndHide();
+  }
+
+  onAddressProfileSelectChange(value: string, selectEl?: HTMLSelectElement) {
+    if (value === "__add_new__") {
+      if (selectEl) {
+        selectEl.value = this.selectedProfile();
+      }
+      this.newAddressProfileName.set("");
+      this.isAddingAddressProfile.set(true);
+      return;
+    }
+    this.selectedProfile.set(value);
+  }
+
+  confirmAddAddressProfile() {
+    const clean = this.newAddressProfileName()
+      .trim()
+      .toLowerCase()
+      .replace(/[^a-z0-9_-]/g, "");
+    if (clean) {
+      if (!this.settings().profiles.includes(clean)) {
+        this.updateSetting("profiles", [...this.settings().profiles, clean]);
+      }
+      this.selectedProfile.set(clean);
+    }
+    this.isAddingAddressProfile.set(false);
+    this.newAddressProfileName.set("");
+  }
+
+  cancelAddAddressProfile() {
+    this.isAddingAddressProfile.set(false);
+    this.newAddressProfileName.set("");
   }
 
   toggleAdvancedTls() {
@@ -1847,6 +1884,7 @@ export class AppComponent {
       this.activeTabId.set(tabId);
       this.zoomPercent.set(tab.zoomPercent ?? 100);
       this.urlInputValue.set(tab.url);
+      this.selectedProfile.set(tab.profile || "default");
       if (tab.url) {
         try {
           const { invoke } = await import("@tauri-apps/api/core");
