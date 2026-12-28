@@ -518,6 +518,7 @@
         (dragend)="onTabDragEnd()"
         (drop)="onTabDrop(i, $event)"
         (click)="selectTab(tab.id)"
+        (contextmenu)="openTabContextMenu(tab, $event)"
       >
         <div class="tab-status-indicator" *ngIf="tab.isLoading">
           <div class="spinner"></div>
@@ -536,6 +537,7 @@
           </svg>
         </div>
 
+        <span class="tab-index" *ngIf="i > 0">{{ i }}</span>
         <span class="tab-name" [title]="tab.title">{{ tab.title }}</span>
 
         @if (i > 0 && !tab.isDiscarded && tab.url) {
@@ -585,6 +587,32 @@
       </div>
     </div>
   </aside>
+
+  <!-- Tab Context Menu (Duplicate in Profile) -->
+  <div
+    class="tab-context-backdrop"
+    *ngIf="tabContextMenu()"
+    (click)="closeTabContextMenu()"
+    (contextmenu)="$event.preventDefault(); closeTabContextMenu()"
+  ></div>
+  <div
+    class="tab-context-menu"
+    *ngIf="tabContextMenu() as ctx"
+    [style.left.px]="ctx.x"
+    [style.top.px]="ctx.y"
+    (click)="$event.stopPropagation()"
+  >
+    <div class="tab-context-header">Duplicate in profile</div>
+    <button
+      *ngFor="let profile of settings().profiles"
+      class="tab-context-item"
+      [class.current-profile]="profile === (ctx.tab.profile || 'default')"
+      (click)="duplicateTabInProfile(ctx.tab, profile)"
+    >
+      <span class="tab-context-profile-name">{{ profile }}</span>
+      <span class="tab-context-badge" *ngIf="profile === (ctx.tab.profile || 'default')">current</span>
+    </button>
+  </div>
 
   <!-- Main View Area (Webview Layer / Start Screen / TLS Interstitial) -->
   <main class="webview-container">

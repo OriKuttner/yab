@@ -874,26 +874,26 @@ pub fn handle_gtk_key_press(app: &AppHandle, event: &gdk::EventKey) -> glib::Pro
         return glib::Propagation::Stop;
     }
 
-    // Ctrl + 1..9 => Jump directly to tab by index (Ctrl+9 selects last tab)
+    // Ctrl + 1..9 => Jump directly to tab by index (1-based for tabs after the first; Ctrl+9 selects last tab)
     if is_ctrl && !is_shift && !is_alt {
         let digit_index: Option<usize> = if matches(&[keys::_1], &[10]) {
-            Some(0)
-        } else if matches(&[keys::_2], &[11]) {
             Some(1)
-        } else if matches(&[keys::_3], &[12]) {
+        } else if matches(&[keys::_2], &[11]) {
             Some(2)
-        } else if matches(&[keys::_4], &[13]) {
+        } else if matches(&[keys::_3], &[12]) {
             Some(3)
-        } else if matches(&[keys::_5], &[14]) {
+        } else if matches(&[keys::_4], &[13]) {
             Some(4)
-        } else if matches(&[keys::_6], &[15]) {
+        } else if matches(&[keys::_5], &[14]) {
             Some(5)
-        } else if matches(&[keys::_7], &[16]) {
+        } else if matches(&[keys::_6], &[15]) {
             Some(6)
-        } else if matches(&[keys::_8], &[17]) {
+        } else if matches(&[keys::_7], &[16]) {
             Some(7)
-        } else if matches(&[keys::_9], &[18]) {
+        } else if matches(&[keys::_8], &[17]) {
             Some(8)
+        } else if matches(&[keys::_9], &[18]) {
+            Some(9)
         } else {
             None
         };

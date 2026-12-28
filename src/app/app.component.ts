@@ -182,6 +182,7 @@ export class AppComponent {
   // UI state
   urlInputValue = signal<string>("");
   isDrawerOpen = signal<boolean>(false);
+  tabContextMenu = signal<{ tab: Tab; x: number; y: number } | null>(null);
   isHoveringTop = signal<boolean>(false);
   isInputFocused = signal<boolean>(false);
   isAiModeActive = signal<boolean>(false);
@@ -760,7 +761,7 @@ export class AppComponent {
       const digit = parseInt(code.slice(5), 10);
       if (digit >= 1 && digit <= 9) {
         event.preventDefault();
-        this.selectTabByIndex(digit - 1);
+        this.selectTabByIndex(digit);
         return;
       }
     }
@@ -1260,8 +1261,8 @@ export class AppComponent {
   async selectTabByIndex(index: number) {
     const list = this.tabs();
     if (list.length === 0) return;
-    // Ctrl+9 (index 8) selects the last tab like Chrome
-    const targetIdx = index === 8 ? list.length - 1 : index;
+    // Ctrl+9 (index 9) selects the last tab like Chrome
+    const targetIdx = index === 9 ? list.length - 1 : index;
     if (targetIdx >= 0 && targetIdx < list.length) {
       await this.selectTab(list[targetIdx].id);
     }
@@ -1651,7 +1652,24 @@ export class AppComponent {
     await this.createTab("", true);
   }
 
-  async createTab(url: string = "", forceOpenDrawer: boolean = false, profile?: string, inBackground: boolean = false) {
+  openTabContextMenu(tab: Tab, event: MouseEvent) {
+    event.preventDefault();
+    event.stopPropagation();
+    const x = Math.min(event.clientX, window.innerWidth - 200);
+    const y = Math.min(event.clientY, window.innerHeight - 220);
+    this.tabContextMenu.set({ tab, x, y });
+  }
+
+  closeTabContextMenu() {
+    this.tabContextMenu.set(null);
+  }
+
+  async duplicateTabInProfile(tab: Tab, profile: string) {
+    this.closeTabContextMenu();
+    await this.createTab(tab.url, false, profile, false, tab.id);
+  }
+
+  async createTab(url: string = "", forceOpenDrawer: boolean = false, profile?: string, inBackground: boolean = false, insertAfterTabId?: string) {
     if (!inBackground) {
       this.autofillPrompt.set(null);
       this.isFindBarOpen.set(false);
@@ -1672,7 +1690,17 @@ export class AppComponent {
     };
 
     // Register tab before invoking open_tab so fast load/title events always match this tabId
-    this.tabs.update((tabs) => [...tabs, newTab]);
+    this.tabs.update((tabs) => {
+      if (insertAfterTabId) {
+        const idx = tabs.findIndex((t) => t.id === insertAfterTabId);
+        if (idx !== -1) {
+          const next = [...tabs];
+          next.splice(idx + 1, 0, newTab);
+          return next;
+        }
+      }
+      return [...tabs, newTab];
+    });
     if (!inBackground) {
       this.activeTabId.set(finalId);
       this.urlInputValue.set(url);

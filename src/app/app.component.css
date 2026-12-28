@@ -366,6 +366,22 @@ body, html {
   color: #0284c7;
 }
 
+.tab-index {
+  font-size: 11px;
+  font-weight: 600;
+  color: #64748b;
+  background: rgba(148, 163, 184, 0.15);
+  border-radius: 4px;
+  padding: 1px 5px;
+  flex-shrink: 0;
+  line-height: 1.2;
+}
+
+.tab-item.active .tab-index {
+  color: #0284c7;
+  background: rgba(2, 132, 199, 0.12);
+}
+
 .tab-name {
   flex: 1;
   white-space: nowrap;
@@ -1490,3 +1506,75 @@ body, html {
 
 
 
+
+/* Tab Context Menu (Duplicate in Profile) */
+.tab-context-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 999999;
+}
+
+.tab-context-menu {
+  position: fixed;
+  z-index: 1000000;
+  min-width: 180px;
+  max-width: 240px;
+  background-color: #ffffff;
+  border: 1px solid #e2e8f0;
+  border-radius: 8px;
+  box-shadow: 0 10px 25px rgba(15, 23, 42, 0.14);
+  padding: 6px;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.tab-context-header {
+  font-size: 11px;
+  font-weight: 600;
+  color: #64748b;
+  padding: 4px 8px 6px;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  border-bottom: 1px solid #f1f5f9;
+  margin-bottom: 2px;
+}
+
+.tab-context-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  width: 100%;
+  padding: 7px 10px;
+  border: none;
+  background: transparent;
+  border-radius: 6px;
+  font-size: 13px;
+  color: #1e293b;
+  cursor: pointer;
+  text-align: left;
+}
+
+.tab-context-item:hover {
+  background-color: #f1f5f9;
+}
+
+.tab-context-item.current-profile {
+  font-weight: 500;
+}
+
+.tab-context-profile-name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.tab-context-badge {
+  font-size: 10px;
+  color: #3b82f6;
+  background-color: #eff6ff;
+  padding: 1px 6px;
+  border-radius: 999px;
+  flex-shrink: 0;
+}
