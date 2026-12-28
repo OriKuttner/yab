@@ -510,6 +510,7 @@
         *ngFor="let tab of tabs(); let i = index"
         class="tab-item"
         [class.active]="tab.id === activeTabId()"
+        [class.frozen]="tab.isDiscarded"
         [class.dragging]="draggedTabIndex() === i"
         draggable="true"
         (dragstart)="onTabDragStart(i, $event)"
@@ -536,6 +537,23 @@
         </div>
 
         <span class="tab-name" [title]="tab.title">{{ tab.title }}</span>
+
+        @if (i > 0 && !tab.isDiscarded && tab.url) {
+          <button
+            class="tab-freeze-btn"
+            (click)="freezeTab(tab.id, $event)"
+            title="הקפא טאב"
+          >
+            <svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2">
+              <line x1="12" y1="2" x2="12" y2="22"/>
+              <path d="M17 5l-5 5-5-5"/>
+              <path d="M17 19l-5-5-5 5"/>
+              <line x1="2" y1="12" x2="22" y2="12"/>
+              <path d="M5 7l5 5-5 5"/>
+              <path d="M19 7l-5 5 5 5"/>
+            </svg>
+          </button>
+        }
 
         @if (tab.profile && tab.profile !== 'default') {
           <span class="tab-profile-badge">{{ tab.profile }}</span>

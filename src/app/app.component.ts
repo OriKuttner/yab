@@ -36,6 +36,9 @@ export interface Tab {
   isMuted?: boolean;
   profile?: string;
   isDiscarded?: boolean;
+  scrollX?: number;
+  scrollY?: number;
+  lastActiveAt?: number;
   zoomPercent?: number;
   shortcutKey?: string;
 }
@@ -118,6 +121,8 @@ export class AppComponent {
   readonly isHelpWindow = window.location.search.includes("mode=help");
   // Tabs state
   tabs = signal<Tab[]>([]);
+  private pendingScrollRestore = new Map<string, { x: number; y: number }>();
+  private autoFreezeTimer = setInterval(() => this.checkAutoFreeze(), 60_000);
   activeTabId = signal<string | null>(null);
   draggedTabIndex = signal<number | null>(null);
   closedTabsStack = signal<ClosedTabEntry[]>([]);
@@ -456,6 +461,13 @@ export class AppComponent {
                 tabs.map((tab) => (tab.id === tabId && tab.isLoading ? { ...tab, isLoading: false } : tab))
               );
             }, 10000);
+          }
+          if (!isLoading && this.pendingScrollRestore?.has(tabId)) {
+            const pos = this.pendingScrollRestore.get(tabId)!;
+            this.pendingScrollRestore.delete(tabId);
+            import("@tauri-apps/api/core").then(({ invoke }) => {
+              invoke("restore_tab_scroll", { tabId, scrollX: pos.x, scrollY: pos.y }).catch(() => {});
+            });
           }
           this.cdr.detectChanges();
         }
@@ -1879,6 +1891,13 @@ export class AppComponent {
     if (this.isFindBarOpen()) {
       await this.closeFindBar();
     }
+    const now = Date.now();
+    const prevActiveId = this.activeTabId();
+    this.tabs.update((list) =>
+      list.map((t) =>
+        t.id === tabId || t.id === prevActiveId ? { ...t, lastActiveAt: now } : t
+      )
+    );
     const tab = this.tabs().find((t) => t.id === tabId);
     if (tab) {
       this.activeTabId.set(tabId);
@@ -1889,6 +1908,12 @@ export class AppComponent {
         try {
           const { invoke } = await import("@tauri-apps/api/core");
           if (tab.isDiscarded) {
+            if (tab.scrollX || tab.scrollY) {
+              this.pendingScrollRestore.set(tabId, {
+                x: tab.scrollX || 0,
+                y: tab.scrollY || 0,
+              });
+            }
             this.tabs.update((list) =>
               list.map((t) => (t.id === tabId ? { ...t, isDiscarded: false, isLoading: true } : t))
             );
@@ -1921,6 +1946,66 @@ export class AppComponent {
         await this.focusUrlInput();
       }
       this.scheduleSessionSave();
+    }
+  }
+
+  async freezeTab(tabId: string, event?: Event): Promise<void> {
+    if (event) {
+      event.stopPropagation();
+    }
+    const list = this.tabs();
+    const index = list.findIndex((t) => t.id === tabId);
+    if (index <= 0) return; // Never freeze the first tab
+    const tab = list[index];
+    if (!tab || tab.isDiscarded || !tab.url) return;
+
+    const wasActive = this.activeTabId() === tabId;
+    let scrollX = tab.scrollX || 0;
+    let scrollY = tab.scrollY || 0;
+
+    try {
+      const { invoke } = await import("@tauri-apps/api/core");
+      const pos = await invoke<[number, number]>("freeze_tab", { tabId });
+      if (Array.isArray(pos) && pos.length >= 2) {
+        scrollX = pos[0];
+        scrollY = pos[1];
+      }
+    } catch (err) {
+      console.error("Failed to freeze tab in Tauri:", err);
+    }
+
+    this.tabs.update((tabs) =>
+      tabs.map((t) =>
+        t.id === tabId
+          ? { ...t, isDiscarded: true, isLoading: false, scrollX, scrollY }
+          : t
+      )
+    );
+
+    if (wasActive && list[0]) {
+      await this.selectTab(list[0].id);
+    } else {
+      this.scheduleSessionSave();
+    }
+  }
+
+  private checkAutoFreeze(): void {
+    const minutes = this.settings()?.tab_freeze_minutes ?? 30;
+    if (minutes <= 0) return;
+    const now = Date.now();
+    const thresholdMs = minutes * 60 * 1000;
+    const activeId = this.activeTabId();
+    const list = this.tabs();
+    for (let i = 1; i < list.length; i++) {
+      const tab = list[i];
+      if (
+        tab.id !== activeId &&
+        !tab.isDiscarded &&
+        tab.url &&
+        now - (tab.lastActiveAt ?? now) >= thresholdMs
+      ) {
+        void this.freezeTab(tab.id);
+      }
     }
   }
 

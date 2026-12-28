@@ -3111,6 +3111,63 @@ pub fn close_tab(app: AppHandle, tab_id: String) -> Result<(), String> {
 }
 
 #[tauri::command]
+pub async fn freeze_tab(app: AppHandle, tab_id: String) -> Result<(f64, f64), String> {
+    let mut scroll = (0.0_f64, 0.0_f64);
+    if let Some(wv) = app.get_webview(&tab_id) {
+        #[cfg(target_os = "linux")]
+        {
+            let (tx, rx) = tokio::sync::oneshot::channel::<(f64, f64)>();
+            let tx_cell = std::sync::Mutex::new(Some(tx));
+            let _ = wv.with_webview(move |platform_webview| {
+                let inner = platform_webview.inner();
+                let script = "JSON.stringify([window.scrollX || 0, window.scrollY || 0])";
+                inner.evaluate_javascript(
+                    script,
+                    None,
+                    None,
+                    None::<&webkit2gtk::gio::Cancellable>,
+                    move |res| {
+                        let mut parsed = (0.0_f64, 0.0_f64);
+                        if let Ok(val) = res {
+                            let s = val.to_string();
+                            if let Ok(arr) = serde_json::from_str::<Vec<f64>>(s.as_str()) {
+                                if arr.len() >= 2 {
+                                    parsed = (arr[0], arr[1]);
+                                }
+                            }
+                        }
+                        if let Ok(mut guard) = tx_cell.lock() {
+                            if let Some(sender) = guard.take() {
+                                let _ = sender.send(parsed);
+                            }
+                        }
+                    },
+                );
+            });
+            if let Ok(Ok(pos)) = tokio::time::timeout(std::time::Duration::from_millis(500), rx).await {
+                scroll = pos;
+            }
+        }
+        if let Ok(mut guard) = ACTIVE_TAB_ID.lock() {
+            if guard.as_deref() == Some(tab_id.as_str()) {
+                *guard = None;
+            }
+        }
+        wv.close().map_err(|e| e.to_string())?;
+    }
+    Ok(scroll)
+}
+
+#[tauri::command]
+pub fn restore_tab_scroll(app: AppHandle, tab_id: String, scroll_x: f64, scroll_y: f64) -> Result<(), String> {
+    if let Some(wv) = app.get_webview(&tab_id) {
+        let js = format!("window.scrollTo({}, {});", scroll_x, scroll_y);
+        wv.eval(&js).map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
+#[tauri::command]
 pub fn switch_tab(app: AppHandle, tab_id: String) -> Result<(), String> {
     set_active_tab_id(Some(tab_id.clone()));
     for (label, wv) in app.webviews() {

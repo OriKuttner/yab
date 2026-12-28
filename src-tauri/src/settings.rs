@@ -15,6 +15,7 @@ pub struct BrowserSettings {
     pub auto_hide_delay_ms: u64,
     pub default_zoom: f64,
     pub password_manager_enabled: bool,
+    pub tab_freeze_minutes: u64,
     pub profiles: Vec<String>,
 }
 
@@ -30,6 +31,7 @@ impl Default for BrowserSettings {
             auto_hide_delay_ms: 5000,
             default_zoom: 1.0,
             password_manager_enabled: true,
+            tab_freeze_minutes: 30,
             profiles: vec![
                 "default".to_string(),
                 "work".to_string(),

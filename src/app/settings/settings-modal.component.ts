@@ -13,6 +13,7 @@ export interface BrowserSettings {
   auto_hide_delay_ms: number;
   default_zoom: number;
   password_manager_enabled: boolean;
+  tab_freeze_minutes: number;
   profiles: string[];
 }
 
@@ -26,6 +27,7 @@ export const DEFAULT_SETTINGS: BrowserSettings = {
   auto_hide_delay_ms: 5000,
   default_zoom: 1.0,
   password_manager_enabled: true,
+  tab_freeze_minutes: 30,
   profiles: ["default", "work", "personal"],
 };
 

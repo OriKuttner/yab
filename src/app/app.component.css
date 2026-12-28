@@ -395,6 +395,32 @@ body, html {
   color: #0f172a;
 }
 
+.tab-freeze-btn {
+  background: transparent;
+  border: none;
+  color: #94a3b8;
+  cursor: pointer;
+  padding: 2px;
+  border-radius: 4px;
+  display: flex;
+  align-items: center;
+  opacity: 0;
+  transition: opacity 0.15s ease, background-color 0.15s ease;
+}
+
+.tab-item:hover .tab-freeze-btn {
+  opacity: 1;
+}
+
+.tab-freeze-btn:hover {
+  background-color: #e0f2fe;
+  color: #0284c7;
+}
+
+.tab-item.frozen {
+  opacity: 0.6;
+}
+
 .empty-tabs {
   padding: 24px 12px;
   text-align: center;

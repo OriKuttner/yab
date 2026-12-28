@@ -241,6 +241,8 @@ pub fn run() {
             tabs::open_downloaded_file,
             tabs::show_in_folder,
             tabs::close_tab,
+            tabs::freeze_tab,
+            tabs::restore_tab_scroll,
             tabs::switch_tab,
             tabs::navigate_tab,
             tabs::go_back,

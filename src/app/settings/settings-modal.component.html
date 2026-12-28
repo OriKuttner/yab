@@ -82,6 +82,18 @@
             (change)="onUpdate('auto_hide_delay_ms', +$any($event.target).value)"
           />
         </label>
+        <label class="settings-row">
+          <span>Auto-freeze inactive tabs (minutes, 0 = never)</span>
+          <input
+            type="number"
+            class="settings-input settings-input-sm"
+            min="0"
+            max="1440"
+            step="5"
+            [value]="settings.tab_freeze_minutes ?? 30"
+            (change)="onUpdate('tab_freeze_minutes', +$any($event.target).value)"
+          />
+        </label>
       </section>
 
       <section class="settings-section">
