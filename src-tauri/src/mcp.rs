@@ -378,6 +378,14 @@ pub async fn process_rpc_message(state: &McpState, msg: Value) -> Option<Value> 
                                 "type": "object",
                                 "properties": {}
                             }
+                        },
+                        {
+                            "name": "list_open_tabs",
+                            "description": "List all open browser tabs with their tab_id, url, and active status",
+                            "inputSchema": {
+                                "type": "object",
+                                "properties": {}
+                            }
                         }
                     ]
                 }
@@ -492,6 +500,25 @@ async fn handle_tool_call(
                 Ok(windows) => Ok(json!(windows).to_string()),
                 Err(e) => Err(format!("Timed out waiting for open windows: {}", e)),
             }
+        }
+        "list_open_tabs" => {
+            use tauri::Manager;
+            let active_id = crate::tabs::get_active_tab_webview(app, None).map(|w| w.label().to_string());
+            let tabs: Vec<Value> = app
+                .webviews()
+                .into_iter()
+                .filter(|(k, _)| k.starts_with("tab-"))
+                .map(|(k, wv)| {
+                    let url = wv.url().map(|u| u.to_string()).unwrap_or_default();
+                    let is_active = active_id.as_deref() == Some(k.as_str());
+                    json!({
+                        "tab_id": k,
+                        "url": url,
+                        "active": is_active
+                    })
+                })
+                .collect();
+            Ok(json!(tabs).to_string())
         }
         "browser_open_tab" => {
             let args = arguments.ok_or("Missing arguments object")?;
