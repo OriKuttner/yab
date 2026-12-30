@@ -1730,12 +1730,9 @@ pub async fn clear_pwa_storage(url: String) -> Result<(), String> {
 #[cfg(target_os = "linux")]
 const CLIPBOARD_BRIDGE_SCRIPT: &str = r#"
 (function() {
-    if (!navigator.clipboard || !navigator.clipboard.write) return;
-    const origWrite = navigator.clipboard.write.bind(navigator.clipboard);
-    navigator.clipboard.write = async function(items) {
-        try {
-            return await origWrite(items);
-        } catch (err) {
+    if (navigator.clipboard && navigator.clipboard.write) {
+        const origWrite = navigator.clipboard.write.bind(navigator.clipboard);
+        navigator.clipboard.write = async function(items) {
             if (Array.isArray(items) && items.length > 0 && window.webkit && window.webkit.messageHandlers && window.webkit.messageHandlers.vectorClipboard) {
                 for (const item of items) {
                     const imgType = (item.types || []).find(t => t.startsWith('image/'));
@@ -1760,9 +1757,9 @@ const CLIPBOARD_BRIDGE_SCRIPT: &str = r#"
                     }
                 }
             }
-            throw err;
-        }
-    };
+            return await origWrite(items);
+        };
+    }
     document.addEventListener('paste', function(e) {
         if (e.__yabSynthetic) return;
         const items = e.clipboardData && e.clipboardData.items ? Array.from(e.clipboardData.items) : [];

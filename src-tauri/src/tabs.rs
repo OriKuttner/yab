@@ -918,7 +918,7 @@ pub fn handle_gtk_key_press(app: &AppHandle, event: &gdk::EventKey) -> glib::Pro
 
     // Ctrl + Shift + R or Ctrl + F5 => Hard reload (bypass cache)
     if (is_ctrl && is_shift && matches(&[keys::r, keys::R], &[27]))
-        || (is_ctrl && !is_alt && keyval == keys::F5)
+        || (is_ctrl && !is_shift && !is_alt && keyval == keys::F5)
     {
         reload_active_tab_internal(app, None, true);
         return glib::Propagation::Stop;
@@ -2316,7 +2316,7 @@ pub fn open_tab(
                 );
                 ucm.add_script(&webpush_script);
                 crate::webpush::setup_webpush_bridge(&ucm, app_handle.clone(), wv.clone());
-                crate::pwa::setup_clipboard_bridge(&ucm, None);
+                crate::pwa::setup_clipboard_bridge(&ucm, Some(&wv));
                 crate::pwa::setup_editor_shortcuts(&ucm);
 
                 ucm.register_script_message_handler("vectorFavicon");
@@ -2426,6 +2426,56 @@ pub fn open_tab(
                         }
                     }
                 }
+            });
+
+            // Add up to 7 non-active open tabs below Inspect Element in regular tab context menu
+            let app_for_ctx = app_handle.clone();
+            wv.connect_context_menu(move |_webview, context_menu, _event, _hit_test| {
+                use webkit2gtk::{ContextMenuExt, ContextMenuItem};
+                let active_id = ACTIVE_TAB_ID.lock().ok().and_then(|g| g.clone());
+                let mut tabs: Vec<(String, String)> = app_for_ctx
+                    .webviews()
+                    .into_iter()
+                    .filter(|(k, _)| k.starts_with("tab-") && active_id.as_deref() != Some(k.as_str()))
+                    .map(|(label, wv)| {
+                        let url = wv.url().map(|u| u.to_string()).unwrap_or_default();
+                        let title_arc = std::sync::Arc::new(std::sync::Mutex::new(None::<String>));
+                        let title_clone = title_arc.clone();
+                        let _ = wv.with_webview(move |platform_wv| {
+                            use webkit2gtk::WebViewExt;
+                            if let Some(t) = platform_wv.inner().title() {
+                                let s = t.to_string();
+                                if !s.is_empty() {
+                                    if let Ok(mut g) = title_clone.lock() {
+                                        *g = Some(s);
+                                    }
+                                }
+                            }
+                        });
+                        let title = title_arc
+                            .lock()
+                            .ok()
+                            .and_then(|g| g.clone())
+                            .unwrap_or(url);
+                        (label, title)
+                    })
+                    .collect();
+                tabs.sort_by(|a, b| a.0.cmp(&b.0));
+                if !tabs.is_empty() {
+                    context_menu.append(&ContextMenuItem::new_separator());
+                    for (idx, (tid, title)) in tabs.into_iter().take(7).enumerate() {
+                        let label: String = title.chars().take(42).collect();
+                        let action_name = format!("ctx-switch-tab-{}", idx);
+                        let action = webkit2gtk::gio::SimpleAction::new(&action_name, None);
+                        let app_clone = app_for_ctx.clone();
+                        let tid_clone = tid.clone();
+                        action.connect_activate(move |_, _| {
+                            let _ = switch_tab(app_clone.clone(), tid_clone.clone());
+                        });
+                        context_menu.append(&ContextMenuItem::from_gaction(&action, &label, None));
+                    }
+                }
+                false
             });
 
             // Sync page loading state so the tab spinner stops once Finished
