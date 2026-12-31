@@ -606,7 +606,7 @@ export class AppComponent {
     this.clearSuggestions();
     this.autofillPrompt.set(null);
     this.savePrompt.set(null);
-    this.isMenuOpen.set(false);
+    this.closeAllModals();
     this.isHoveringTop.set(true);
     this.isDrawerOpen.set(true);
     this.tabs.update((tabs) =>
@@ -620,6 +620,7 @@ export class AppComponent {
       this.clearAutoHideTimer();
       this.autofillPrompt.set(null);
       this.savePrompt.set(null);
+      this.closeAllModals();
       this.isHoveringTop.set(true);
       this.isDrawerOpen.set(true);
       try {
@@ -1436,16 +1437,17 @@ export class AppComponent {
 
   async toggleDrawer() {
     const next = !this.isDrawerOpen();
-    this.isDrawerOpen.set(next);
-    this.isMenuOpen.set(false);
-    this.clearSuggestions();
     if (next) {
+      this.closeAllModals();
       this.autofillPrompt.set(null);
       this.savePrompt.set(null);
       this.startDrawerAutoCloseTimer();
     } else {
       this.clearDrawerAutoCloseTimer();
     }
+    this.isDrawerOpen.set(next);
+    this.isMenuOpen.set(false);
+    this.clearSuggestions();
     try {
       const { invoke } = await import("@tauri-apps/api/core");
       if (next) {
@@ -1923,9 +1925,24 @@ export class AppComponent {
     this.scheduleSessionSave();
   }
 
-  async selectTab(tabId: string) {
-    this.autofillPrompt.set(null);
+  closeAllModals() {
+    this.isSettingsOpen.set(false);
+    this.isAboutOpen.set(false);
+    this.isPwaModalOpen.set(false);
+    this.isBookmarksOpen.set(false);
+    this.isHistoryOpen.set(false);
+    this.isPermissionsOpen.set(false);
     this.isSiteSettingsOpen.set(false);
+    this.isProfilesOpen.set(false);
+    this.isDownloadsOpen.set(false);
+    this.isMenuOpen.set(false);
+    this.isDrawerOpen.set(false);
+    this.cdr.detectChanges();
+  }
+
+  async selectTab(tabId: string) {
+    this.closeAllModals();
+    this.autofillPrompt.set(null);
     if (this.isFindBarOpen()) {
       await this.closeFindBar();
     }
@@ -2221,6 +2238,7 @@ export class AppComponent {
   async closeSettings() {
     this.isSettingsOpen.set(false);
     this.cdr.detectChanges();
+    await new Promise((resolve) => requestAnimationFrame(() => resolve(null)));
     await this.closeDrawerAndHide();
   }
 

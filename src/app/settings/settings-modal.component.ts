@@ -156,6 +156,7 @@ export class SettingsModalComponent implements OnInit {
 
   async applyUserAgent() {
     this.uaSaveStatus = "saving";
+    this.cdr.detectChanges();
     try {
       const uaToSend = this.customUserAgent.trim();
       await invoke("set_user_agent", { userAgent: uaToSend });
@@ -163,12 +164,17 @@ export class SettingsModalComponent implements OnInit {
       this.uaSaveStatus = "saved";
       this.uaSaveMessage = "User-Agent updated successfully!";
       this.detectPreset();
+      this.cdr.detectChanges();
       setTimeout(() => {
-        if (this.uaSaveStatus === "saved") this.uaSaveStatus = "idle";
+        if (this.uaSaveStatus === "saved") {
+          this.uaSaveStatus = "idle";
+          this.cdr.detectChanges();
+        }
       }, 3000);
     } catch (e: any) {
       this.uaSaveStatus = "error";
       this.uaSaveMessage = typeof e === "string" ? e : "Failed to update User-Agent";
+      this.cdr.detectChanges();
     }
   }
 

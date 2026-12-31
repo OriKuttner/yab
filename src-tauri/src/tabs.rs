@@ -1214,7 +1214,7 @@ pub fn get_default_user_agent() -> String {
 }
 
 #[tauri::command]
-pub fn set_user_agent(app: tauri::AppHandle, user_agent: String) -> Result<(), String> {
+pub async fn set_user_agent(app: tauri::AppHandle, user_agent: String) -> Result<(), String> {
     let trimmed = user_agent.trim().to_string();
     crate::db::set_setting("user_agent", &trimmed)?;
 
