@@ -457,6 +457,13 @@ pub fn show_overlay_full_with_time(app: &AppHandle, timestamp: Option<u32>) {
     OVERLAY_MODE.store(OVERLAY_MODE_FULL, Ordering::SeqCst);
     sync_overlay_geometry(app);
     present_overlay_window(app, true, timestamp);
+    #[cfg(target_os = "linux")]
+    if let Some(overlay) = app.get_webview_window("overlay") {
+        let _ = overlay.with_webview(|platform_webview| {
+            use gtk::prelude::WidgetExt;
+            platform_webview.inner().queue_draw();
+        });
+    }
 }
 
 /// Hides the overlay window so 100% of clicks and scrolls go directly to the underlying webpage.

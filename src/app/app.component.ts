@@ -131,6 +131,7 @@ export class AppComponent {
   // Settings & Session state
   settings = signal<BrowserSettings>({ ...DEFAULT_SETTINGS });
   isSettingsOpen = signal<boolean>(false);
+  isSettingsWindow = new URLSearchParams(window.location.search).get("window") === "settings";
   isAboutOpen = signal<boolean>(false);
   isPwaModalOpen = signal<boolean>(false);
   private sessionSaveTimeout: any = null;
@@ -278,6 +279,12 @@ export class AppComponent {
       listen("open-bookmarks", () => this.openBookmarks());
       listen("toggle-bookmark", () => this.toggleBookmarkCurrentTab());
       listen("open-settings", () => this.openSettings());
+      listen("settings-updated", (event: any) => {
+        if (event?.payload) {
+          this.settings.set(event.payload);
+          this.cdr.detectChanges();
+        }
+      });
       listen("open-history", () => this.openHistory());
       listen("escape-key-pressed", async () => {
         if (this.isFindBarOpen()) {
@@ -2222,20 +2229,21 @@ export class AppComponent {
     this.clearAutoHideTimer();
     this.isMenuOpen.set(false);
     this.isDrawerOpen.set(false);
+    await this.closeDrawerAndHide();
     try {
       const { invoke } = await import("@tauri-apps/api/core");
-      const perms = await invoke<SitePermissionEntry[]>("get_site_permissions");
-      this.sitePermissions.set(perms || []);
-    } catch (_e) {}
-    this.isSettingsOpen.set(true);
-    this.cdr.detectChanges();
-    try {
-      const { invoke } = await import("@tauri-apps/api/core");
-      await invoke("show_overlay", { mode: "full" });
+      await invoke("open_settings_window");
     } catch (_e) {}
   }
 
   async closeSettings() {
+    if (this.isSettingsWindow) {
+      try {
+        const { invoke } = await import("@tauri-apps/api/core");
+        await invoke("close_settings_window");
+      } catch (_e) {}
+      return;
+    }
     this.isSettingsOpen.set(false);
     this.cdr.detectChanges();
     await new Promise((resolve) => requestAnimationFrame(() => resolve(null)));
@@ -2248,6 +2256,8 @@ export class AppComponent {
     try {
       const { invoke } = await import("@tauri-apps/api/core");
       await invoke("save_settings", { settings: updated });
+      const { emit } = await import("@tauri-apps/api/event");
+      await emit("settings-updated", updated);
     } catch (e) {
       console.error("Failed to save settings:", e);
     }

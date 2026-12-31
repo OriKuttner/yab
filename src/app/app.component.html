@@ -1,5 +1,12 @@
 <app-help-chat *ngIf="isHelpWindow"></app-help-chat>
-<div *ngIf="!isHelpWindow" class="browser-shell" [class.no-tabs]="!hasActiveWebpage() && !isDrawerOpen()" [class.drawer-open]="isDrawerOpen()">
+<app-settings-modal
+  *ngIf="isSettingsWindow"
+  [settings]="settings()"
+  (close)="closeSettings()"
+  (settingChange)="updateSetting($event.key, $event.value)"
+  (clearBrowsingData)="clearBrowsingData()"
+/>
+<div *ngIf="!isHelpWindow && !isSettingsWindow" class="browser-shell" [class.no-tabs]="!hasActiveWebpage() && !isDrawerOpen()" [class.drawer-open]="isDrawerOpen()">
   <!-- Top Trigger Zone for Hover (when tabs are open) -->
   <div
     class="hover-trigger"

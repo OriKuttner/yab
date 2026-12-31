@@ -293,6 +293,8 @@ pub fn run() {
             tabs::get_user_agent,
             tabs::set_user_agent,
             tabs::get_default_user_agent,
+            settings::open_settings_window,
+            settings::close_settings_window,
             eval::get_site_cookies,
             eval::delete_site_cookie,
             eval::clear_site_cookies,
