@@ -916,6 +916,12 @@ pub fn handle_gtk_key_press(app: &AppHandle, event: &gdk::EventKey) -> glib::Pro
         return glib::Propagation::Stop;
     }
 
+    // Ctrl + Shift + F5 => Check for binary update and restart if updated
+    if is_ctrl && is_shift && !is_alt && keyval == keys::F5 {
+        crate::check_and_restart_if_updated(app.clone());
+        return glib::Propagation::Stop;
+    }
+
     // Ctrl + Shift + R or Ctrl + F5 => Hard reload (bypass cache)
     if (is_ctrl && is_shift && matches(&[keys::r, keys::R], &[27]))
         || (is_ctrl && !is_shift && !is_alt && keyval == keys::F5)
@@ -2948,6 +2954,9 @@ pub fn open_tab(
             use webkit2gtk::{DownloadExt, SettingsExt};
             if let Some(settings) = WebViewExt::settings(&wv) {
                 settings.set_javascript_can_open_windows_automatically(true);
+                if crate::settings::get_settings().map(|s| s.disable_cors).unwrap_or(false) {
+                    settings.set_disable_web_security(true);
+                }
             }
 
             // Handle all WebKitGTK downloads (including <a download>, Content-Disposition, and Save Image As)
@@ -3103,6 +3112,54 @@ pub fn open_tab(
                             if let Some(uri) = nav_action.request().and_then(|req| req.uri()) {
                                 let url_str = uri.to_string();
                                 if !url_str.is_empty() {
+                                    let path_part = url_str.split('?').next().unwrap_or(&url_str).to_lowercase();
+                                    let is_image_url = [".jpg", ".jpeg", ".png", ".webp", ".gif", ".bmp", ".svg", ".avif"]
+                                        .iter()
+                                        .any(|ext| path_part.ends_with(ext));
+                                    if is_image_url {
+                                        use gtk::prelude::*;
+                                        let suggested = url_str
+                                            .split('?')
+                                            .next()
+                                            .and_then(|p| p.rsplit('/').next())
+                                            .filter(|s| !s.is_empty())
+                                            .unwrap_or("image.jpg")
+                                            .to_string();
+                                        let dialog = gtk::FileChooserDialog::with_buttons(
+                                            Some("Save File"),
+                                            gtk::Window::NONE,
+                                            gtk::FileChooserAction::Save,
+                                            &[
+                                                ("Cancel", gtk::ResponseType::Cancel),
+                                                ("Save", gtk::ResponseType::Accept),
+                                            ],
+                                        );
+                                        dialog.set_current_name(&suggested);
+                                        dialog.set_do_overwrite_confirmation(true);
+                                        let resp = dialog.run();
+                                        let chosen = if resp == gtk::ResponseType::Accept {
+                                            dialog.filename()
+                                        } else {
+                                            None
+                                        };
+                                        unsafe {
+                                            dialog.destroy();
+                                        }
+                                        if let Some(path) = chosen {
+                                            let url_clone = url_str.clone();
+                                            tauri::async_runtime::spawn(async move {
+                                                if let Ok(resp) = reqwest::Client::new().get(&url_clone).send().await {
+                                                    if resp.status().is_success() {
+                                                        if let Ok(bytes) = resp.bytes().await {
+                                                            let _ = std::fs::write(&path, &bytes);
+                                                        }
+                                                    }
+                                                }
+                                            });
+                                        }
+                                        decision.ignore();
+                                        return true;
+                                    }
                                     if let Some(overlay) = app_for_policy.get_webview_window("overlay") {
                                         let is_ctrl_or_middle = (nav_action.modifiers() & gdk::ModifierType::CONTROL_MASK.bits()) != 0 || nav_action.mouse_button() == 2;
                                         let _ = overlay.emit(

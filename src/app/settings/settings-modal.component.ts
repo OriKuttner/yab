@@ -14,6 +14,7 @@ export interface BrowserSettings {
   default_zoom: number;
   password_manager_enabled: boolean;
   tab_freeze_minutes: number;
+  disable_cors: boolean;
   profiles: string[];
 }
 
@@ -28,6 +29,7 @@ export const DEFAULT_SETTINGS: BrowserSettings = {
   default_zoom: 1.0,
   password_manager_enabled: true,
   tab_freeze_minutes: 30,
+  disable_cors: false,
   profiles: ["default", "work", "personal"],
 };
 

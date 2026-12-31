@@ -66,6 +66,14 @@
             (change)="onUpdate('ask_download_location', $any($event.target).checked)"
           />
         </label>
+        <label class="settings-row">
+          <span>Disable CORS (allow cross-origin requests)</span>
+          <input
+            type="checkbox"
+            [checked]="settings.disable_cors"
+            (change)="onUpdate('disable_cors', $any($event.target).checked)"
+          />
+        </label>
       </section>
 
       <section class="settings-section">

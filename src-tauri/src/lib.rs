@@ -310,7 +310,8 @@ pub fn run() {
             help_chat::get_daphy_config,
             help_chat::save_daphy_config,
             help_chat::daphy_chat_completion,
-            check_and_restart_if_updated_cmd
+            check_and_restart_if_updated_cmd,
+            is_binary_updated_cmd
         ])
         .run(tauri::generate_context!())
         .expect("error while running tauri application");
@@ -328,30 +329,35 @@ fn init_exe_fingerprint() {
 }
 
 #[tauri::command]
+fn is_binary_updated_cmd() -> bool {
+    is_binary_updated()
+}
+
+#[tauri::command]
 fn check_and_restart_if_updated_cmd(app: tauri::AppHandle) {
     check_and_restart_if_updated(app);
 }
 
-pub fn check_and_restart_if_updated(app: tauri::AppHandle) {
-    let mut updated = false;
-
+pub fn is_binary_updated() -> bool {
     if let Ok(current) = std::env::current_exe() {
         if current.to_string_lossy().ends_with(" (deleted)") {
-            updated = true;
+            return true;
         }
     }
 
-    if !updated {
-        if let Some((path, init_len, init_mtime)) = INITIAL_EXE_FINGERPRINT.get() {
-            if let Ok(meta) = std::fs::metadata(path) {
-                if meta.len() != *init_len || meta.modified().ok() != *init_mtime {
-                    updated = true;
-                }
+    if let Some((path, init_len, init_mtime)) = INITIAL_EXE_FINGERPRINT.get() {
+        if let Ok(meta) = std::fs::metadata(path) {
+            if meta.len() != *init_len || meta.modified().ok() != *init_mtime {
+                return true;
             }
         }
     }
 
-    if updated {
+    false
+}
+
+pub fn check_and_restart_if_updated(app: tauri::AppHandle) {
+    if is_binary_updated() {
         pwa::save_open_pwa_windows_for_restart();
         app.restart();
     }

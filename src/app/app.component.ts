@@ -187,6 +187,7 @@ export class AppComponent {
   isInputFocused = signal<boolean>(false);
   isAiModeActive = signal<boolean>(false);
   isMenuOpen = signal<boolean>(false);
+  isUpdateAvailable = signal<boolean>(false);
   isDownloadsOpen = signal<boolean>(false);
   zoomPercent = signal<number>(100);
   isZoomToastVisible = signal<boolean>(false);
@@ -1091,16 +1092,25 @@ export class AppComponent {
       this.clearSuggestions();
       this.isHoveringTop.set(true);
       this.isMenuOpen.set(true);
-      if (this.hasActiveWebpage() && !this.isDrawerOpen()) {
-        try {
-          const { invoke } = await import("@tauri-apps/api/core");
+      try {
+        const { invoke } = await import("@tauri-apps/api/core");
+        const updated = await invoke<boolean>("is_binary_updated_cmd");
+        this.isUpdateAvailable.set(updated);
+        if (this.hasActiveWebpage() && !this.isDrawerOpen()) {
           await invoke("show_overlay", { mode: "url_bar_focus" });
-        } catch (_e) {}
-      }
+        }
+      } catch (_e) {}
       await this.syncOverlayDropdownHeight();
     } else {
       await this.closeMenu();
     }
+  }
+
+  async restartForUpdate() {
+    try {
+      const { invoke } = await import("@tauri-apps/api/core");
+      await invoke("check_and_restart_if_updated_cmd");
+    } catch (_e) {}
   }
 
   async closeMenu() {

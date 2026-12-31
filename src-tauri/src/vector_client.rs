@@ -617,9 +617,24 @@ async fn execute_desktop_tool_call(tool_call: &Value, cfg: &VectorClientConfig) 
             let target = args
                 .get("path")
                 .or_else(|| args.get("file_path"))
+                .or_else(|| args.get("filepath"))
                 .and_then(|v| v.as_str())
                 .unwrap_or("");
-            let content = args.get("content").and_then(|v| v.as_str()).unwrap_or("");
+            let content = args
+                .get("content")
+                .or_else(|| args.get("change"))
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
+            let start_line = args
+                .get("startLine")
+                .or_else(|| args.get("start_line"))
+                .and_then(|v| v.as_u64())
+                .map(|v| v as usize);
+            let end_line = args
+                .get("endLine")
+                .or_else(|| args.get("end_line"))
+                .and_then(|v| v.as_u64())
+                .map(|v| v as usize);
             is_path_allowed(target, cfg).and_then(|path| {
                 if path.exists() {
                     backup_file(&path);
@@ -627,7 +642,23 @@ async fn execute_desktop_tool_call(tool_call: &Value, cfg: &VectorClientConfig) 
                 if let Some(parent) = path.parent() {
                     std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
                 }
-                std::fs::write(&path, content).map_err(|e| e.to_string())?;
+                let final_content = match (path.exists(), start_line, end_line) {
+                    (true, Some(s), Some(e)) if s > 0 && e >= s => {
+                        let existing = std::fs::read_to_string(&path).map_err(|err| err.to_string())?;
+                        let mut lines: Vec<&str> = existing.lines().collect();
+                        let start_idx = (s - 1).min(lines.len());
+                        let end_idx = e.min(lines.len());
+                        let replacement_lines: Vec<&str> = content.lines().collect();
+                        lines.splice(start_idx..end_idx, replacement_lines);
+                        let mut joined = lines.join("\n");
+                        if existing.ends_with('\n') || content.ends_with('\n') {
+                            joined.push('\n');
+                        }
+                        joined
+                    }
+                    _ => content.to_string(),
+                };
+                std::fs::write(&path, final_content).map_err(|e| e.to_string())?;
                 Ok(json!({ "written": true, "path": path.to_string_lossy() }))
             })
         }
@@ -635,6 +666,7 @@ async fn execute_desktop_tool_call(tool_call: &Value, cfg: &VectorClientConfig) 
             let target = args
                 .get("path")
                 .or_else(|| args.get("file_path"))
+                .or_else(|| args.get("filepath"))
                 .and_then(|v| v.as_str())
                 .unwrap_or("");
             let find_str = args

@@ -16,6 +16,7 @@ pub struct BrowserSettings {
     pub default_zoom: f64,
     pub password_manager_enabled: bool,
     pub tab_freeze_minutes: u64,
+    pub disable_cors: bool,
     pub profiles: Vec<String>,
 }
 
@@ -32,6 +33,7 @@ impl Default for BrowserSettings {
             default_zoom: 1.0,
             password_manager_enabled: true,
             tab_freeze_minutes: 30,
+            disable_cors: false,
             profiles: vec![
                 "default".to_string(),
                 "work".to_string(),
@@ -72,7 +74,7 @@ pub fn get_settings() -> Result<BrowserSettings, String> {
 }
 
 #[tauri::command]
-pub fn save_settings(settings: BrowserSettings) -> Result<(), String> {
+pub fn save_settings(app: tauri::AppHandle, settings: BrowserSettings) -> Result<(), String> {
     let json = serde_json::to_string(&settings).map_err(|e| e.to_string())?;
     with_db(|conn| {
         conn.execute(
@@ -82,7 +84,27 @@ pub fn save_settings(settings: BrowserSettings) -> Result<(), String> {
         )
         .map_err(|e| e.to_string())?;
         Ok(())
-    })
+    })?;
+
+    #[cfg(target_os = "linux")]
+    {
+        use tauri::Manager;
+        let disable_cors = settings.disable_cors;
+        for (label, webview) in app.webviews() {
+            if label == "main" || label == "overlay" {
+                continue;
+            }
+            let _ = webview.with_webview(move |platform_wv| {
+                use webkit2gtk::{SettingsExt, WebViewExt};
+                let wv = platform_wv.inner();
+                if let Some(wk_settings) = WebViewExt::settings(&wv) {
+                    wk_settings.set_disable_web_security(disable_cors);
+                }
+            });
+        }
+    }
+
+    Ok(())
 }
 
 #[tauri::command]

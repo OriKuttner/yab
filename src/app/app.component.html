@@ -238,6 +238,13 @@
 
         <!-- Browser Menu Dropdown -->
         <div class="browser-menu" *ngIf="isMenuOpen()" (mousedown)="$event.stopPropagation()">
+          <ng-container *ngIf="isUpdateAvailable()">
+            <button class="menu-item menu-item-update" (click)="restartForUpdate()">
+              <span class="menu-item-label">🔄 Relaunch to update</span>
+              <span class="menu-item-shortcut">Ctrl+Shift+F5</span>
+            </button>
+            <div class="menu-divider"></div>
+          </ng-container>
           <button class="menu-item" (click)="createTabWithDrawer()">
             <span class="menu-item-label">New Tab</span>
             <span class="menu-item-shortcut">Ctrl+Shift+T</span>

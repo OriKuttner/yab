@@ -1766,7 +1766,8 @@ const CLIPBOARD_BRIDGE_SCRIPT: &str = r#"
         const hasFile = items.some(i => i.kind === 'file') || (e.clipboardData && e.clipboardData.files && e.clipboardData.files.length > 0);
         if (hasFile) return;
         const hasText = e.clipboardData && e.clipboardData.getData('text/plain');
-        if (hasText) return;
+        const hasString = items.some(i => i.kind === 'string') || (e.clipboardData && e.clipboardData.types && Array.from(e.clipboardData.types).some(t => t.startsWith('text/')));
+        if (hasText || hasString) return;
         if (!window.webkit || !window.webkit.messageHandlers || !window.webkit.messageHandlers.vectorClipboard) return;
 
         const target = document.activeElement || document.body;
@@ -1802,8 +1803,8 @@ const CLIPBOARD_BRIDGE_SCRIPT: &str = r#"
 (function() {
     function handleBlobDownload(a) {
         if (!a || !a.hasAttribute('download')) return false;
-        const href = a.getAttribute('href') || a.href || '';
-        if (!href.startsWith('blob:') && !href.startsWith('data:')) return false;
+        const href = a.href || a.getAttribute('href') || '';
+        if (!href || href.startsWith('javascript:')) return false;
         if (!window.webkit || !window.webkit.messageHandlers || !window.webkit.messageHandlers.vectorClipboard) return false;
 
         const filename = a.getAttribute('download') || 'download';
