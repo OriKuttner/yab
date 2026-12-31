@@ -1,6 +1,6 @@
 {
   "name": "tauri-app",
-  "version": "0.2.107",
+  "version": "0.2.108",
   "scripts": {
     "ng": "ng",
     "start": "ng serve",
