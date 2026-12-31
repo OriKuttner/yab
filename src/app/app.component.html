@@ -6,7 +6,52 @@
   (settingChange)="updateSetting($event.key, $event.value)"
   (clearBrowsingData)="clearBrowsingData()"
 />
-<div *ngIf="!isHelpWindow && !isSettingsWindow" class="browser-shell" [class.no-tabs]="!hasActiveWebpage() && !isDrawerOpen()" [class.drawer-open]="isDrawerOpen()">
+<app-bookmarks-modal
+  *ngIf="modalWindowType === 'bookmarks'"
+  [folders]="bookmarkFolders()"
+  [bookmarks]="bookmarksList()"
+  (close)="closeModalWindow('bookmarks')"
+  (openUrl)="openBookmarkUrl($event.url, $event.newTab)"
+  (deleteBookmark)="deleteBookmark($event)"
+  (moveBookmark)="moveBookmark($event.id, $event.folderId)"
+  (createFolder)="createBookmarkFolder($event)"
+  (deleteFolder)="deleteBookmarkFolder($event)"
+/>
+<app-history-modal
+  *ngIf="modalWindowType === 'history'"
+  [entries]="historyEntries()"
+  (close)="closeModalWindow('history')"
+  (openUrl)="openHistoryUrl($event.url, $event.newTab)"
+  (deleteEntry)="deleteHistoryEntry($event)"
+  (clearAll)="clearAllHistory()"
+  (searchChange)="loadHistory($event)"
+/>
+<app-permissions-modal
+  *ngIf="modalWindowType === 'permissions'"
+  [permissions]="sitePermissions()"
+  (close)="closeModalWindow('permissions')"
+  (resetPermission)="deleteSitePermission($event)"
+/>
+<app-profiles-modal
+  *ngIf="modalWindowType === 'profiles'"
+  [profiles]="settings().profiles"
+  (close)="closeModalWindow('profiles')"
+  (profilesChange)="updateSetting('profiles', $event)"
+/>
+<app-about-modal *ngIf="modalWindowType === 'about'" (close)="closeModalWindow('about')" />
+<app-site-settings-modal
+  *ngIf="modalWindowType === 'site-settings'"
+  [siteUrl]="activeTab()?.url || ''"
+  [activeTabId]="activeTab()?.id || null"
+  [securityState]="securityState()"
+  [zoomPercent]="zoomPercent()"
+  [tabShortcut]="activeTab()?.shortcutKey || ''"
+  (close)="closeModalWindow('site-settings')"
+  (openCertModal)="openCertModal()"
+  (zoomChange)="zoomCurrentTab($event)"
+  (tabShortcutChange)="setActiveTabShortcut($event)"
+/>
+<div *ngIf="!isHelpWindow && !modalWindowType" class="browser-shell" [class.no-tabs]="!hasActiveWebpage() && !isDrawerOpen()" [class.drawer-open]="isDrawerOpen()">
   <!-- Top Trigger Zone for Hover (when tabs are open) -->
   <div
     class="hover-trigger"
@@ -300,11 +345,6 @@
           <button class="menu-item" (click)="openHistory()">
             <span class="menu-item-label">History</span>
             <span class="menu-item-shortcut">Ctrl+H</span>
-          </button>
-
-          <button class="menu-item" (click)="openPermissions()">
-            <span class="menu-item-label">Site Permissions</span>
-            <span class="menu-item-shortcut"></span>
           </button>
 
           <button class="menu-item" (click)="openProfiles()">

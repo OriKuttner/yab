@@ -191,6 +191,7 @@ pub fn open_settings_window(app: tauri::AppHandle) -> Result<(), String> {
     .inner_size(640.0, 700.0)
     .center()
     .decorations(false)
+    .transparent(true)
     .always_on_top(true)
     .resizable(true)
     .build()
@@ -203,6 +204,54 @@ pub fn open_settings_window(app: tauri::AppHandle) -> Result<(), String> {
 pub fn close_settings_window(app: tauri::AppHandle) -> Result<(), String> {
     use tauri::Manager;
     if let Some(win) = app.get_webview_window("settings") {
+        win.close().map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
+#[tauri::command]
+pub fn open_modal_window(
+    app: tauri::AppHandle,
+    window_type: String,
+    title: String,
+    width: f64,
+    height: f64,
+) -> Result<(), String> {
+    use tauri::{Manager, WebviewUrl, WebviewWindowBuilder};
+    let label = format!("modal-{}", window_type);
+    if let Some(win) = app.get_webview_window(&label) {
+        let _ = win.show();
+        let _ = win.set_focus();
+        return Ok(());
+    }
+
+    let url = format!("index.html?window={}", window_type);
+    WebviewWindowBuilder::new(&app, &label, WebviewUrl::App(url.into()))
+        .title(&title)
+        .inner_size(width, height)
+        .center()
+        .decorations(false)
+        .transparent(true)
+        .always_on_top(true)
+        .resizable(true)
+        .build()
+        .map_err(|e| e.to_string())?;
+
+    Ok(())
+}
+
+#[tauri::command]
+pub fn show_modal_window(window: tauri::WebviewWindow) -> Result<(), String> {
+    window.show().map_err(|e| e.to_string())?;
+    let _ = window.set_focus();
+    Ok(())
+}
+
+#[tauri::command]
+pub fn close_modal_window(app: tauri::AppHandle, window_type: String) -> Result<(), String> {
+    use tauri::Manager;
+    let label = format!("modal-{}", window_type);
+    if let Some(win) = app.get_webview_window(&label) {
         win.close().map_err(|e| e.to_string())?;
     }
     Ok(())

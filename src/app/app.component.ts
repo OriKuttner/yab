@@ -131,7 +131,8 @@ export class AppComponent {
   // Settings & Session state
   settings = signal<BrowserSettings>({ ...DEFAULT_SETTINGS });
   isSettingsOpen = signal<boolean>(false);
-  isSettingsWindow = new URLSearchParams(window.location.search).get("window") === "settings";
+  modalWindowType = new URLSearchParams(window.location.search).get("window");
+  isSettingsWindow = this.modalWindowType === "settings";
   isAboutOpen = signal<boolean>(false);
   isPwaModalOpen = signal<boolean>(false);
   private sessionSaveTimeout: any = null;
@@ -286,6 +287,14 @@ export class AppComponent {
         }
       });
       listen("open-history", () => this.openHistory());
+      if (this.modalWindowType) {
+        requestAnimationFrame(async () => {
+          try {
+            const { invoke } = await import("@tauri-apps/api/core");
+            await invoke("show_modal_window");
+          } catch (_e) {}
+        });
+      }
       listen("escape-key-pressed", async () => {
         if (this.isFindBarOpen()) {
           this.closeFindBar();
@@ -2250,6 +2259,24 @@ export class AppComponent {
     await this.closeDrawerAndHide();
   }
 
+  async openModalWindow(windowType: string, title: string, width = 620, height = 660) {
+    this.clearAutoHideTimer();
+    this.isMenuOpen.set(false);
+    this.isDrawerOpen.set(false);
+    await this.closeDrawerAndHide();
+    try {
+      const { invoke } = await import("@tauri-apps/api/core");
+      await invoke("open_modal_window", { windowType, title, width, height });
+    } catch (_e) {}
+  }
+
+  async closeModalWindow(windowType: string) {
+    try {
+      const { invoke } = await import("@tauri-apps/api/core");
+      await invoke("close_modal_window", { windowType });
+    } catch (_e) {}
+  }
+
   async updateSetting<K extends keyof BrowserSettings>(key: K, value: BrowserSettings[K]) {
     const updated = { ...this.settings(), [key]: value };
     this.settings.set(updated);
@@ -2281,16 +2308,7 @@ export class AppComponent {
   }
 
   async openBookmarks() {
-    this.clearAutoHideTimer();
-    this.isMenuOpen.set(false);
-    this.isDrawerOpen.set(false);
-    await this.loadBookmarks();
-    this.isBookmarksOpen.set(true);
-    this.cdr.detectChanges();
-    try {
-      const { invoke } = await import("@tauri-apps/api/core");
-      await invoke("show_overlay", { mode: "full" });
-    } catch (_e) {}
+    await this.openModalWindow("bookmarks", "Bookmarks", 680, 620);
   }
 
   async closeBookmarks() {
@@ -2420,15 +2438,7 @@ export class AppComponent {
   async openSiteSettings() {
     const url = this.activeTab()?.url || "";
     if (!url) return;
-    this.clearAutoHideTimer();
-    this.isMenuOpen.set(false);
-    this.isDrawerOpen.set(false);
-    this.isSiteSettingsOpen.set(true);
-    this.cdr.detectChanges();
-    try {
-      const { invoke } = await import("@tauri-apps/api/core");
-      await invoke("show_overlay", { mode: "full" });
-    } catch (_e) {}
+    await this.openModalWindow("site-settings", "Site Settings", 820, 680);
   }
 
   async closeSiteSettings() {
@@ -2510,16 +2520,7 @@ export class AppComponent {
   }
 
   async openHistory() {
-    this.clearAutoHideTimer();
-    this.isMenuOpen.set(false);
-    this.isDrawerOpen.set(false);
-    await this.loadHistory("");
-    this.isHistoryOpen.set(true);
-    this.cdr.detectChanges();
-    try {
-      const { invoke } = await import("@tauri-apps/api/core");
-      await invoke("show_overlay", { mode: "full" });
-    } catch (_e) {}
+    await this.openModalWindow("history", "History", 680, 620);
   }
 
   async closeHistory() {
@@ -2624,20 +2625,7 @@ export class AppComponent {
   }
 
   async openPermissions() {
-    this.clearAutoHideTimer();
-    this.isMenuOpen.set(false);
-    this.isDrawerOpen.set(false);
-    try {
-      const { invoke } = await import("@tauri-apps/api/core");
-      const perms = await invoke<SitePermissionEntry[]>("get_site_permissions");
-      this.sitePermissions.set(perms || []);
-    } catch (_e) {}
-    this.isPermissionsOpen.set(true);
-    this.cdr.detectChanges();
-    try {
-      const { invoke } = await import("@tauri-apps/api/core");
-      await invoke("show_overlay", { mode: "full" });
-    } catch (_e) {}
+    await this.openModalWindow("permissions", "Permissions", 580, 560);
   }
 
   async closePermissions() {
@@ -2647,15 +2635,7 @@ export class AppComponent {
   }
 
   async openProfiles() {
-    this.clearAutoHideTimer();
-    this.isMenuOpen.set(false);
-    this.isDrawerOpen.set(false);
-    this.isProfilesOpen.set(true);
-    this.cdr.detectChanges();
-    try {
-      const { invoke } = await import("@tauri-apps/api/core");
-      await invoke("show_overlay", { mode: "full" });
-    } catch (_e) {}
+    await this.openModalWindow("profiles", "Profiles", 520, 520);
   }
 
   async closeProfiles() {
@@ -2665,15 +2645,7 @@ export class AppComponent {
   }
 
   async openAbout() {
-    this.clearAutoHideTimer();
-    this.isMenuOpen.set(false);
-    this.isDrawerOpen.set(false);
-    this.isAboutOpen.set(true);
-    this.cdr.detectChanges();
-    try {
-      const { invoke } = await import("@tauri-apps/api/core");
-      await invoke("show_overlay", { mode: "full" });
-    } catch (_e) {}
+    await this.openModalWindow("about", "About", 480, 440);
   }
 
   async closeAbout() {
